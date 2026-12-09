@@ -30,7 +30,7 @@ This reduces token overhead by ~90% compared to exposing all tool schemas upfron
 ## Requirements
 
 - **Elixir 1.15+** with Erlang/OTP 26+
-- **Go 1.25+** (for the WhatsApp bridge — see `bridge/go.mod`)
+- **Go 1.26+** (for the WhatsApp bridge — see `bridge/go.mod`)
 - **SQLite** (system library — Exqlite bundles its own, but `gcc`/`clang` is needed to build the NIF on first compile)
 - A **WhatsApp account** (you'll scan a QR code on first bridge run)
 
