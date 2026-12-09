@@ -29,14 +29,14 @@ func TestPersistSentMessage_TextAndExistingChat(t *testing.T) {
 	store := newTestMessageStore(t)
 	ctx := context.Background()
 
-	samLID := types.JID{User: "238770251104327", Server: types.HiddenUserServer}
-	ourLID := types.JID{User: "171081935634559", Server: types.HiddenUserServer}
+	peerLID := types.JID{User: "100000000000001", Server: types.HiddenUserServer}
+	ourLID := types.JID{User: "100000000000002", Server: types.HiddenUserServer}
 
 	t1 := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
-	if err := store.StoreChat(samLID.String(), "Sam", t1); err != nil {
+	if err := store.StoreChat(peerLID.String(), "Alice", t1); err != nil {
 		t.Fatalf("StoreChat failed: %v", err)
 	}
-	if err := store.StoreMessage("IN1", samLID.String(), samLID.User, "Hey mate", t1, false, "", "", "", nil, nil, nil, 0); err != nil {
+	if err := store.StoreMessage("IN1", peerLID.String(), peerLID.User, "Hey there", t1, false, "", "", "", nil, nil, nil, 0); err != nil {
 		t.Fatalf("StoreMessage failed: %v", err)
 	}
 
@@ -46,18 +46,18 @@ func TestPersistSentMessage_TextAndExistingChat(t *testing.T) {
 		ID:        types.MessageID("OUT1"),
 		Timestamp: t2,
 		Sender:    ourLID,
-		Chat:      samLID,
+		Chat:      peerLID,
 	}
 
-	persistSentMessage(ctx, nil, store, samLID, resp, msg, nil)
+	persistSentMessage(ctx, nil, store, peerLID, resp, msg, nil)
 
 	// Existing chat name must be preserved (never overwritten with our own LID)
-	if gotName := store.GetChatName(samLID.String()); gotName != "Sam" {
-		t.Fatalf("expected chat name 'Sam', got %q", gotName)
+	if gotName := store.GetChatName(peerLID.String()); gotName != "Alice" {
+		t.Fatalf("expected chat name 'Alice', got %q", gotName)
 	}
 
 	// Sent message must be stored with is_from_me = true and latest timestamp
-	msgs, err := store.GetMessages(samLID.String(), 10)
+	msgs, err := store.GetMessages(peerLID.String(), 10)
 	if err != nil {
 		t.Fatalf("GetMessages failed: %v", err)
 	}
@@ -79,9 +79,9 @@ func TestPersistSentMessage_PrefersResolvedLIDAndCreatesChat(t *testing.T) {
 	store := newTestMessageStore(t)
 	ctx := context.Background()
 
-	recipientPN := types.JID{User: "6281249359917", Server: types.DefaultUserServer}
-	resolvedLID := types.JID{User: "238770251104327", Server: types.HiddenUserServer}
-	ourLID := types.JID{User: "171081935634559", Server: types.HiddenUserServer}
+	recipientPN := types.JID{User: "12025550101", Server: types.DefaultUserServer}
+	resolvedLID := types.JID{User: "100000000000001", Server: types.HiddenUserServer}
+	ourLID := types.JID{User: "100000000000002", Server: types.HiddenUserServer}
 
 	ts := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	msg := &waProto.Message{
@@ -103,6 +103,12 @@ func TestPersistSentMessage_PrefersResolvedLIDAndCreatesChat(t *testing.T) {
 		t.Fatalf("expected fallback chat name %q, got %q", resolvedLID.User, gotName)
 	}
 
+	// LID->phone mapping must be recorded in contacts so phone-based lookups find this LID chat
+	phone, _, found := store.GetContact(resolvedLID.String())
+	if !found || phone != recipientPN.User {
+		t.Fatalf("expected contacts row (%s -> %s), got found=%v phone=%q", resolvedLID.String(), recipientPN.User, found, phone)
+	}
+
 	msgs, err := store.GetMessages(resolvedLID.String(), 10)
 	if err != nil {
 		t.Fatalf("GetMessages failed: %v", err)
@@ -116,8 +122,8 @@ func TestPersistSentMessage_MediaCaptionLocationAndPoll(t *testing.T) {
 	store := newTestMessageStore(t)
 	ctx := context.Background()
 
-	chatJID := types.JID{User: "238770251104327", Server: types.HiddenUserServer}
-	ourLID := types.JID{User: "171081935634559", Server: types.HiddenUserServer}
+	chatJID := types.JID{User: "100000000000001", Server: types.HiddenUserServer}
+	ourLID := types.JID{User: "100000000000002", Server: types.HiddenUserServer}
 	baseTime := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
 	imgMsg := &waProto.Message{
@@ -133,8 +139,8 @@ func TestPersistSentMessage_MediaCaptionLocationAndPoll(t *testing.T) {
 	locMsg := &waProto.Message{
 		LocationMessage: &waProto.LocationMessage{
 			Name:             proto.String("Office"),
-			DegreesLatitude:  proto.Float64(-8.65),
-			DegreesLongitude: proto.Float64(115.22),
+			DegreesLatitude:  proto.Float64(37.7749),
+			DegreesLongitude: proto.Float64(-122.4194),
 		},
 	}
 	persistSentMessage(ctx, nil, store, chatJID, whatsmeow.SendResponse{
@@ -164,7 +170,7 @@ func TestPersistSentMessage_MediaCaptionLocationAndPoll(t *testing.T) {
 	if msgs[0].Content != "[Poll] Launch day? (Monday, Tuesday)" {
 		t.Errorf("unexpected poll content: %q", msgs[0].Content)
 	}
-	if msgs[1].Content != "[Location] Office (-8.650000, 115.220000)" {
+	if msgs[1].Content != "[Location] Office (37.774900, -122.419400)" {
 		t.Errorf("unexpected location content: %q", msgs[1].Content)
 	}
 	if msgs[2].Content != "Staging screenshot" || msgs[2].MediaType != "image" {
@@ -174,14 +180,14 @@ func TestPersistSentMessage_MediaCaptionLocationAndPoll(t *testing.T) {
 
 func TestUpdateMessageContent(t *testing.T) {
 	store := newTestMessageStore(t)
-	chatLID := "238770251104327@lid"
-	chatPN := "6281249359917@s.whatsapp.net"
+	chatLID := "100000000000001@lid"
+	chatPN := "12025550101@s.whatsapp.net"
 	ts := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
 
-	if err := store.StoreChat(chatLID, "Sam", ts); err != nil {
+	if err := store.StoreChat(chatLID, "Alice", ts); err != nil {
 		t.Fatalf("StoreChat failed: %v", err)
 	}
-	if err := store.StoreMessage("EDIT1", chatLID, "171081935634559", "typo text", ts, true, "", "", "", nil, nil, nil, 0); err != nil {
+	if err := store.StoreMessage("EDIT1", chatLID, "100000000000002", "typo text", ts, true, "", "", "", nil, nil, nil, 0); err != nil {
 		t.Fatalf("StoreMessage failed: %v", err)
 	}
 
@@ -209,6 +215,14 @@ func TestMessageStore_WALAndConcurrentWrites(t *testing.T) {
 		t.Fatalf("expected journal_mode=wal, got %q", journalMode)
 	}
 
+	var busyTimeout int
+	if err := store.db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatalf("PRAGMA busy_timeout failed: %v", err)
+	}
+	if busyTimeout != 30000 {
+		t.Fatalf("expected busy_timeout=30000, got %d", busyTimeout)
+	}
+
 	const workers = 8
 	const perWorker = 25
 	var wg sync.WaitGroup
@@ -229,7 +243,7 @@ func TestMessageStore_WALAndConcurrentWrites(t *testing.T) {
 				if err := store.StoreMessage(
 					fmt.Sprintf("MSG_%d_%d", workerID, i),
 					chatJID,
-					"171081935634559",
+					"100000000000002",
 					fmt.Sprintf("hello %d", i),
 					ts,
 					true,

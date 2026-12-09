@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,13 +21,18 @@ func TestExtractDirectPathFromURL(t *testing.T) {
 	}{
 		{
 			name: "preserves auth query params on full mmg URL",
-			in:   "https://mmg.whatsapp.net/v/t62.7119-24/822639356_1806020913821786_698793602018588948_n.enc?ccb=11-4&oh=01_Q5Aa&oe=695ABC&_nc_sid=5e03e0",
-			want: "/v/t62.7119-24/822639356_1806020913821786_698793602018588948_n.enc?ccb=11-4&oh=01_Q5Aa&oe=695ABC&_nc_sid=5e03e0",
+			in:   "https://mmg.whatsapp.net/v/t62.7119-24/111111_222222_333333_n.enc?ccb=11-4&oh=01_Q5Aa&oe=695ABC&_nc_sid=5e03e0",
+			want: "/v/t62.7119-24/111111_222222_333333_n.enc?ccb=11-4&oh=01_Q5Aa&oe=695ABC&_nc_sid=5e03e0",
+		},
+		{
+			name: "preserves percent-encoded characters in path",
+			in:   "https://mmg.whatsapp.net/v/t62.7119-24/foo%2Fbar_n.enc?ccb=11-4&oh=01_abc&oe=695DEF",
+			want: "/v/t62.7119-24/foo%2Fbar_n.enc?ccb=11-4&oh=01_abc&oe=695DEF",
 		},
 		{
 			name: "keeps already-relative direct path intact",
-			in:   "/o1/v/t24/f2/m233/AQPN8b?ccb=9-4&oh=01_abc&oe=695DEF",
-			want: "/o1/v/t24/f2/m233/AQPN8b?ccb=9-4&oh=01_abc&oe=695DEF",
+			in:   "/o1/v/t24/f2/m233/AQTestToken?ccb=9-4&oh=01_abc&oe=695DEF",
+			want: "/o1/v/t24/f2/m233/AQTestToken?ccb=9-4&oh=01_abc&oe=695DEF",
 		},
 		{
 			name: "handles URL without query string",
@@ -43,26 +50,30 @@ func TestExtractDirectPathFromURL(t *testing.T) {
 	}
 }
 
-func TestGetMediaInfoFromDB_FallbackByIDForLinkedJID(t *testing.T) {
+func TestGetMediaInfoFromDB_LinkedJIDAndCrossChatIsolation(t *testing.T) {
 	store := newTestMessageStore(t)
 	ctx := context.Background()
 
-	phoneJID := "6281249359917@s.whatsapp.net"
-	lidJID := "238770251104327@lid"
+	phoneJID := "12025550101@s.whatsapp.net"
+	lidJID := "100000000000001@lid"
+	unrelatedJID := "100000000000099@lid"
 	ts := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
 
-	if err := store.StoreChat(phoneJID, "Sam", ts); err != nil {
+	if err := store.StoreChat(phoneJID, "Alice", ts); err != nil {
 		t.Fatalf("StoreChat failed: %v", err)
+	}
+	if err := store.StoreContact(lidJID, "12025550101", "Alice"); err != nil {
+		t.Fatalf("StoreContact failed: %v", err)
 	}
 	mediaURL := "https://mmg.whatsapp.net/v/t62.7119-24/doc_n.enc?ccb=11-4&oh=01_abc&oe=695DEF"
 	key := make([]byte, 32)
 	sha := make([]byte, 32)
 	encSha := make([]byte, 32)
-	if err := store.StoreMessage("DOC1", phoneJID, "6281249359917", "proposal", ts, false, "document", "proposal.pdf", mediaURL, key, sha, encSha, 12345); err != nil {
+	if err := store.StoreMessage("DOC1", phoneJID, "12025550101", "proposal", ts, false, "document", "proposal.pdf", mediaURL, key, sha, encSha, 12345); err != nil {
 		t.Fatalf("StoreMessage failed: %v", err)
 	}
 
-	// Caller queries using the linked LID while the row is stored under the phone JID
+	// Linked LID resolves to the phone-JID row via contacts mapping
 	info, err := getMediaInfoFromDB(ctx, nil, store, "DOC1", lidJID)
 	if err != nil {
 		t.Fatalf("getMediaInfoFromDB failed on linked JID: %v", err)
@@ -74,8 +85,13 @@ func TestGetMediaInfoFromDB_FallbackByIDForLinkedJID(t *testing.T) {
 		t.Fatalf("unexpected mediaInfo: %+v", info)
 	}
 
-	// Also verify NULL columns do not break GetMediaInfo scanning
-	if err := store.StoreMessage("INCOMPLETE1", phoneJID, "6281249359917", "", ts, false, "image", "img.jpg", "", nil, nil, nil, 0); err != nil {
+	// Unrelated chat MUST NOT receive another chat's attachment
+	if _, err := getMediaInfoFromDB(ctx, nil, store, "DOC1", unrelatedJID); err == nil {
+		t.Fatalf("expected error for unrelated chat JID %q, got nil", unrelatedJID)
+	}
+
+	// NULL/empty columns do not break GetMediaInfo scanning
+	if err := store.StoreMessage("INCOMPLETE1", phoneJID, "12025550101", "", ts, false, "image", "img.jpg", "", nil, nil, nil, 0); err != nil {
 		t.Fatalf("StoreMessage incomplete failed: %v", err)
 	}
 	incInfo, err := getMediaInfoFromDB(ctx, nil, store, "INCOMPLETE1", phoneJID)
@@ -87,14 +103,42 @@ func TestGetMediaInfoFromDB_FallbackByIDForLinkedJID(t *testing.T) {
 	}
 }
 
-func TestPrepareMediaPath_NoCollisionForSameFilename(t *testing.T) {
+func TestFindVerifiedLegacyMediaPath(t *testing.T) {
 	t.Chdir(t.TempDir())
 
-	local1, abs1, err := prepareMediaPath("6281246288908@s.whatsapp.net", "MSG1", "image_20261209_081914.jpg")
+	chatJID := "12025550102@s.whatsapp.net"
+	filename := "report.pdf"
+	payload := []byte("%PDF-1.4 sample content")
+	sum := sha256.Sum256(payload)
+
+	dir := filepath.Join("store", sanitizePath(chatJID))
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	legacyFile := filepath.Join(dir, filename)
+	if err := os.WriteFile(legacyFile, payload, 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	gotPath, ok := findVerifiedLegacyMediaPath(chatJID, filename, sum[:])
+	if !ok || !strings.HasSuffix(gotPath, legacyFile) {
+		t.Fatalf("expected verified legacy path hit, got ok=%v path=%q", ok, gotPath)
+	}
+
+	wrongSum := sha256.Sum256([]byte("different file"))
+	if _, ok := findVerifiedLegacyMediaPath(chatJID, filename, wrongSum[:]); ok {
+		t.Fatalf("expected legacy path mismatch to return false")
+	}
+}
+
+func TestPrepareMediaPath_NoCollisionAndLengthCap(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	local1, abs1, err := prepareMediaPath("12025550102@s.whatsapp.net", "MSG1", "image_20261209_081914.jpg")
 	if err != nil {
 		t.Fatalf("prepareMediaPath 1 failed: %v", err)
 	}
-	local2, abs2, err := prepareMediaPath("6281246288908@s.whatsapp.net", "MSG2", "image_20261209_081914.jpg")
+	local2, abs2, err := prepareMediaPath("12025550102@s.whatsapp.net", "MSG2", "image_20261209_081914.jpg")
 	if err != nil {
 		t.Fatalf("prepareMediaPath 2 failed: %v", err)
 	}
@@ -105,10 +149,24 @@ func TestPrepareMediaPath_NoCollisionForSameFilename(t *testing.T) {
 	if !strings.HasSuffix(filepath.Base(local1), "_image_20261209_081914.jpg") {
 		t.Fatalf("expected original filename preserved at end, got %q", local1)
 	}
+
+	longName := strings.Repeat("a", 250) + ".pdf"
+	localLong, _, err := prepareMediaPath("12025550102@s.whatsapp.net", "3EB01234567890ABCDEF", longName)
+	if err != nil {
+		t.Fatalf("prepareMediaPath long name failed: %v", err)
+	}
+	base := filepath.Base(localLong)
+	if len(base) > maxFilenameBytes {
+		t.Fatalf("expected filename <= %d bytes, got %d", maxFilenameBytes, len(base))
+	}
+	if !strings.HasSuffix(base, ".pdf") {
+		t.Fatalf("expected extension .pdf preserved, got %q", base)
+	}
 }
 
-func TestExtractMediaInfo_UnwrapsContainersAndDirectPathFallback(t *testing.T) {
+func TestExtractMediaInfo_UnwrapsContainersAndPrefersSignedDirectPath(t *testing.T) {
 	directPath := "/v/t62.7119-24/wrapped_n.enc?ccb=11-4&oh=01_xyz&oe=695999"
+	querylessURL := "https://mmg.whatsapp.net/v/t62.7119-24/wrapped_n.enc"
 	msg := &waProto.Message{
 		EphemeralMessage: &waProto.FutureProofMessage{
 			Message: &waProto.Message{
@@ -117,6 +175,7 @@ func TestExtractMediaInfo_UnwrapsContainersAndDirectPathFallback(t *testing.T) {
 						DocumentMessage: &waProto.DocumentMessage{
 							FileName:      proto.String("contract.pdf"),
 							Caption:       proto.String("Please sign"),
+							URL:           proto.String(querylessURL),
 							DirectPath:    proto.String(directPath),
 							MediaKey:      []byte{1, 2, 3},
 							FileSHA256:    []byte{4, 5, 6},

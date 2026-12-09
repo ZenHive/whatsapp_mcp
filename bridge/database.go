@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -80,7 +81,13 @@ func (store *MessageStore) Close() error {
 
 // StoreChat stores or updates a chat in the database without triggering FK delete constraints
 func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time) error {
-	_, err := store.db.Exec(
+	return store.StoreChatContext(context.Background(), jid, name, lastMessageTime)
+}
+
+// StoreChatContext stores or updates a chat using the provided context
+func (store *MessageStore) StoreChatContext(ctx context.Context, jid, name string, lastMessageTime time.Time) error {
+	_, err := store.db.ExecContext(
+		ctx,
 		`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
 		ON CONFLICT(jid) DO UPDATE SET
 			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
@@ -109,12 +116,20 @@ func (store *MessageStore) UpdateMessageContent(id, chatJID, resolvedChatJID, ne
 // StoreMessage stores a message in the database
 func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, timestamp time.Time, isFromMe bool,
 	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
+	return store.StoreMessageContext(context.Background(), id, chatJID, sender, content, timestamp, isFromMe,
+		mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength)
+}
+
+// StoreMessageContext stores a message in the database using the provided context
+func (store *MessageStore) StoreMessageContext(ctx context.Context, id, chatJID, sender, content string, timestamp time.Time, isFromMe bool,
+	mediaType, filename, url string, mediaKey, fileSHA256, fileEncSHA256 []byte, fileLength uint64) error {
 	// Only store if there's actual content or media
 	if content == "" && mediaType == "" {
 		return nil
 	}
 
-	_, err := store.db.Exec(
+	_, err := store.db.ExecContext(
+		ctx,
 		`INSERT OR REPLACE INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -149,13 +164,68 @@ func (store *MessageStore) GetMessages(chatJID string, limit int) ([]Message, er
 	return messages, nil
 }
 
-// StoreContact stores a contact in the database
+// StoreContact stores or updates a contact in the database while preserving existing non-empty fields
 func (store *MessageStore) StoreContact(jid, phone, name string) error {
-	_, err := store.db.Exec(
-		"INSERT OR REPLACE INTO contacts (jid, phone, name, updated_at) VALUES (?, ?, ?, ?)",
+	return store.StoreContactContext(context.Background(), jid, phone, name)
+}
+
+// StoreContactContext stores or updates a contact using the provided context
+func (store *MessageStore) StoreContactContext(ctx context.Context, jid, phone, name string) error {
+	_, err := store.db.ExecContext(
+		ctx,
+		`INSERT INTO contacts (jid, phone, name, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET
+			phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE contacts.phone END,
+			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE contacts.name END,
+			updated_at = excluded.updated_at`,
 		jid, phone, name, time.Now().UTC(),
 	)
 	return err
+}
+
+// GetLinkedJIDs returns known alternate JIDs (LID <-> phone) for chatJID from the contacts table
+func (store *MessageStore) GetLinkedJIDs(chatJID string) []string {
+	seen := map[string]struct{}{chatJID: {}}
+	var linked []string
+	add := func(jid string) {
+		if jid == "" {
+			return
+		}
+		if _, ok := seen[jid]; ok {
+			return
+		}
+		seen[jid] = struct{}{}
+		linked = append(linked, jid)
+	}
+
+	if strings.HasSuffix(chatJID, "@lid") {
+		var phone sql.NullString
+		if err := store.db.QueryRow("SELECT phone FROM contacts WHERE jid = ?", chatJID).Scan(&phone); err == nil && phone.Valid && phone.String != "" {
+			add(phone.String + "@s.whatsapp.net")
+			if rows, err := store.db.Query("SELECT jid FROM contacts WHERE phone = ?", phone.String); err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var j string
+					if err := rows.Scan(&j); err == nil {
+						add(j)
+					}
+				}
+			}
+		}
+	} else if strings.HasSuffix(chatJID, "@s.whatsapp.net") {
+		phone := strings.TrimSuffix(chatJID, "@s.whatsapp.net")
+		if rows, err := store.db.Query("SELECT jid FROM contacts WHERE phone = ?", phone); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var j string
+				if err := rows.Scan(&j); err == nil {
+					add(j)
+				}
+			}
+		}
+	}
+
+	return linked
 }
 
 // GetContact retrieves a contact by JID from the contacts cache
@@ -288,25 +358,6 @@ func (store *MessageStore) GetMediaInfo(id, chatJID string) (string, string, str
 	}
 
 	return mediaType.String, filename.String, url.String, mediaKey, fileSHA256, fileEncSHA256, length, err
-}
-
-// GetMediaInfoByID retrieves media info by message ID alone (fallback when caller passes a linked LID/PN JID)
-func (store *MessageStore) GetMediaInfoByID(id string) (string, string, string, string, []byte, []byte, []byte, uint64, error) {
-	var chatJID, mediaType, filename, url sql.NullString
-	var mediaKey, fileSHA256, fileEncSHA256 []byte
-	var fileLength sql.NullInt64
-
-	err := store.db.QueryRow(
-		"SELECT chat_jid, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length FROM messages WHERE id = ? LIMIT 1",
-		id,
-	).Scan(&chatJID, &mediaType, &filename, &url, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength)
-
-	var length uint64
-	if fileLength.Valid && fileLength.Int64 > 0 {
-		length = uint64(fileLength.Int64)
-	}
-
-	return chatJID.String, mediaType.String, filename.String, url.String, mediaKey, fileSHA256, fileEncSHA256, length, err
 }
 
 // GetChatName retrieves the name of a chat by JID
