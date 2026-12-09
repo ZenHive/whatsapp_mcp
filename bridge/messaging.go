@@ -15,7 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// extractTextContent extracts text content from a WhatsApp message
+// extractTextContent extracts text content (including captions, locations, and polls) from a WhatsApp message
 func extractTextContent(msg *waProto.Message) string {
 	if msg == nil {
 		return ""
@@ -27,12 +27,122 @@ func extractTextContent(msg *waProto.Message) string {
 	if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
 		return extendedText.GetText()
 	}
+	if img := msg.GetImageMessage(); img != nil {
+		if caption := img.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if vid := msg.GetVideoMessage(); vid != nil {
+		if caption := vid.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if doc := msg.GetDocumentMessage(); doc != nil {
+		if caption := doc.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if loc := msg.GetLocationMessage(); loc != nil {
+		label := loc.GetName()
+		if addr := loc.GetAddress(); addr != "" {
+			if label != "" {
+				label += ", " + addr
+			} else {
+				label = addr
+			}
+		}
+		if label != "" {
+			return fmt.Sprintf("[Location] %s (%.6f, %.6f)", label, loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+		}
+		return fmt.Sprintf("[Location] %.6f, %.6f", loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+	}
+	poll := msg.GetPollCreationMessage()
+	if poll == nil {
+		poll = msg.GetPollCreationMessageV3()
+	}
+	if poll != nil {
+		opts := make([]string, 0, len(poll.GetOptions()))
+		for _, o := range poll.GetOptions() {
+			if name := o.GetOptionName(); name != "" {
+				opts = append(opts, name)
+			}
+		}
+		if len(opts) > 0 {
+			return fmt.Sprintf("[Poll] %s (%s)", poll.GetName(), strings.Join(opts, ", "))
+		}
+		return fmt.Sprintf("[Poll] %s", poll.GetName())
+	}
 
 	return ""
 }
 
-// sendWhatsAppMessage sends a WhatsApp message to the specified recipient
-func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipient string, message string, mediaPath string, logger waLog.Logger) (bool, string) {
+// persistSentMessage stores a message sent by this bridge client in the local SQLite database.
+// WhatsApp does not echo a client's own sent messages back as events.Message, so without
+// persisting on send, MCP-sent messages are invisible to read tools.
+func persistSentMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, recipientJID types.JID, resp whatsmeow.SendResponse, msg *waProto.Message, logger waLog.Logger) {
+	if messageStore == nil || msg == nil {
+		return
+	}
+
+	chatJID := resp.Chat
+	if chatJID.IsEmpty() {
+		chatJID = recipientJID
+	}
+	chatJIDStr := chatJID.String()
+
+	msgID := string(resp.ID)
+	if msgID == "" {
+		return
+	}
+
+	sender := resp.Sender.User
+	if sender == "" && client != nil && client.Store != nil {
+		if chatJID.Server == types.HiddenUserServer && !client.Store.LID.IsEmpty() {
+			sender = client.Store.LID.User
+		} else if client.Store.ID != nil {
+			sender = client.Store.ID.User
+		}
+	}
+
+	timestamp := resp.Timestamp
+	if timestamp.IsZero() {
+		timestamp = time.Now()
+	}
+	timestamp = timestamp.UTC()
+
+	content := extractTextContent(msg)
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg)
+	if content == "" && mediaType == "" {
+		return
+	}
+
+	name := GetChatName(ctx, client, messageStore, chatJID, chatJIDStr, nil, "", logger)
+	if err := messageStore.StoreChat(chatJIDStr, name, timestamp); err != nil && logger != nil {
+		logger.Warnf("Failed to store chat for sent message: %v", err)
+	}
+
+	err := messageStore.StoreMessage(
+		msgID,
+		chatJIDStr,
+		sender,
+		content,
+		timestamp,
+		true,
+		mediaType,
+		filename,
+		url,
+		mediaKey,
+		fileSHA256,
+		fileEncSHA256,
+		fileLength,
+	)
+	if err != nil && logger != nil {
+		logger.Warnf("Failed to store sent message %s: %v", msgID, err)
+	}
+}
+
+// sendWhatsAppMessage sends a WhatsApp message to the specified recipient and persists it locally
+func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, logger waLog.Logger) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -54,10 +164,12 @@ func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipien
 		}
 	}
 
-	_, err = client.SendMessage(ctx, recipientJID, msg)
+	resp, err := client.SendMessage(ctx, recipientJID, msg)
 	if err != nil {
 		return false, fmt.Sprintf("Error sending message: %v", err)
 	}
+
+	persistSentMessage(ctx, client, messageStore, recipientJID, resp, msg, logger)
 
 	return true, fmt.Sprintf("Message sent to %s", recipient)
 }

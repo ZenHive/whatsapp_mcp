@@ -4,24 +4,33 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// NewMessageStore initializes and returns a new MessageStore
+// NewMessageStore initializes and returns a new MessageStore using the default path
 func NewMessageStore() (*MessageStore, error) {
-	// Create directory for database if it doesn't exist
-	if err := os.MkdirAll("store", 0755); err != nil {
-		return nil, fmt.Errorf("failed to create store directory: %v", err)
+	return NewMessageStoreAt("store/messages.db")
+}
+
+// NewMessageStoreAt initializes and returns a new MessageStore at the given SQLite path
+func NewMessageStoreAt(dbPath string) (*MessageStore, error) {
+	// Create parent directory for database if it doesn't exist
+	if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return nil, fmt.Errorf("failed to create store directory: %v", err)
+		}
 	}
 
-	// Open SQLite database for messages
-	db, err := sql.Open("sqlite3", "file:store/messages.db?_foreign_keys=on")
+	// Open SQLite database for messages (WAL + busy timeout + single writer prevents "database is locked" during history sync)
+	db, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=30000&_synchronous=NORMAL", dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
 	}
+	db.SetMaxOpenConns(1)
 
 	// Create tables if they don't exist
 	_, err = db.Exec(`
@@ -69,11 +78,30 @@ func (store *MessageStore) Close() error {
 	return store.db.Close()
 }
 
-// StoreChat stores a chat in the database
+// StoreChat stores or updates a chat in the database without triggering FK delete constraints
 func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time) error {
 	_, err := store.db.Exec(
-		"INSERT OR REPLACE INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)",
+		`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET
+			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
+			last_message_time = excluded.last_message_time`,
 		jid, name, lastMessageTime,
+	)
+	return err
+}
+
+// UpdateMessageContent updates the text content of an existing message (used after edits)
+func (store *MessageStore) UpdateMessageContent(id, chatJID, resolvedChatJID, newContent string) error {
+	if resolvedChatJID != "" && resolvedChatJID != chatJID {
+		_, err := store.db.Exec(
+			"UPDATE messages SET content = ? WHERE id = ? AND chat_jid IN (?, ?)",
+			newContent, id, chatJID, resolvedChatJID,
+		)
+		return err
+	}
+	_, err := store.db.Exec(
+		"UPDATE messages SET content = ? WHERE id = ? AND chat_jid = ?",
+		newContent, id, chatJID,
 	)
 	return err
 }
