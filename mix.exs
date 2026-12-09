@@ -46,8 +46,6 @@ defmodule WhatsappMcp.MixProject do
 
   defp deps do
     [
-      {:baileys_ex, "~> 0.1"},
-      {:eqrcode, "~> 0.3"},
       {:exqlite, "~> 0.44"},
       {:jason, "~> 1.4"},
       {:req, "~> 0.7"},
