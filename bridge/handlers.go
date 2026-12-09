@@ -707,15 +707,20 @@ func (s *Server) handleBlocklist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	blocklist, err := s.client.GetBlocklist(context.Background())
+	blocklist, err := s.client.GetBlocklist(context.Background(), "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get blocklist: %v", err))
 		return
 	}
 
-	jids := make([]string, len(blocklist.JIDs))
-	for i, jid := range blocklist.JIDs {
-		jids[i] = jid.String()
+	// Prefer the phone-number JID; fall back to the LID when WhatsApp only returns that.
+	jids := make([]string, len(blocklist.Items))
+	for i, item := range blocklist.Items {
+		if !item.PN.IsEmpty() {
+			jids[i] = item.PN.String()
+		} else {
+			jids[i] = item.LID.String()
+		}
 	}
 
 	_ = writeJSON(w, BlocklistResponse{
@@ -750,7 +755,7 @@ func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err := s.client.UpdateBlocklist(context.Background(), jid, action)
+	_, err := s.client.UpdateBlocklist(context.Background(), jid, action, "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to %s contact: %v", req.Action, err))
 		return

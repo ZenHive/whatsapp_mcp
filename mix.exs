@@ -46,19 +46,21 @@ defmodule WhatsappMcp.MixProject do
 
   defp deps do
     [
-      {:exqlite, "~> 0.38"},
+      {:baileys_ex, "~> 0.1"},
+      {:eqrcode, "~> 0.3"},
+      {:exqlite, "~> 0.44"},
       {:jason, "~> 1.4"},
-      {:req, "~> 0.6"},
+      {:req, "~> 0.7"},
       {:plug, "~> 1.20", only: [:dev, :test]},
 
       # Dev/test
       {:ex_unit_json, "~> 0.6", only: [:dev, :test], runtime: false},
-      {:tidewave, "~> 0.6", only: :dev},
-      {:bandit, "~> 1.12", only: :dev},
+      {:tidewave, "~> 0.9", only: :dev},
+      {:bandit, "~> 1.15", only: :dev},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},
       {:styler, "~> 1.11", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
-      {:sobelow, "~> 0.14", only: [:dev, :test], runtime: false},
+      {:sobelow, "~> 0.19", only: [:dev, :test], runtime: false},
       {:doctor, "~> 0.23", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:dialyzer_json, "~> 0.2", only: [:dev, :test], runtime: false}
@@ -73,7 +75,7 @@ defmodule WhatsappMcp.MixProject do
         "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"
       },
       maintainers: ["ZenHive"],
-      # Include Go bridge source - users need Go 1.21+ to build
+      # Include Go bridge source - users need Go 1.26+ to build
       # Exclude bridge/store/ (databases and downloaded media)
       files:
         ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md) ++
