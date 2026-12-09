@@ -273,16 +273,40 @@ func (store *MessageStore) StoreMediaInfo(id, chatJID, url string, mediaKey, fil
 
 // GetMediaInfo retrieves media info from the database
 func (store *MessageStore) GetMediaInfo(id, chatJID string) (string, string, string, []byte, []byte, []byte, uint64, error) {
-	var mediaType, filename, url string
+	var mediaType, filename, url sql.NullString
 	var mediaKey, fileSHA256, fileEncSHA256 []byte
-	var fileLength uint64
+	var fileLength sql.NullInt64
 
 	err := store.db.QueryRow(
 		"SELECT media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length FROM messages WHERE id = ? AND chat_jid = ?",
 		id, chatJID,
 	).Scan(&mediaType, &filename, &url, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength)
 
-	return mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, err
+	var length uint64
+	if fileLength.Valid && fileLength.Int64 > 0 {
+		length = uint64(fileLength.Int64)
+	}
+
+	return mediaType.String, filename.String, url.String, mediaKey, fileSHA256, fileEncSHA256, length, err
+}
+
+// GetMediaInfoByID retrieves media info by message ID alone (fallback when caller passes a linked LID/PN JID)
+func (store *MessageStore) GetMediaInfoByID(id string) (string, string, string, string, []byte, []byte, []byte, uint64, error) {
+	var chatJID, mediaType, filename, url sql.NullString
+	var mediaKey, fileSHA256, fileEncSHA256 []byte
+	var fileLength sql.NullInt64
+
+	err := store.db.QueryRow(
+		"SELECT chat_jid, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length FROM messages WHERE id = ? LIMIT 1",
+		id,
+	).Scan(&chatJID, &mediaType, &filename, &url, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength)
+
+	var length uint64
+	if fileLength.Valid && fileLength.Int64 > 0 {
+		length = uint64(fileLength.Int64)
+	}
+
+	return chatJID.String, mediaType.String, filename.String, url.String, mediaKey, fileSHA256, fileEncSHA256, length, err
 }
 
 // GetChatName retrieves the name of a chat by JID
