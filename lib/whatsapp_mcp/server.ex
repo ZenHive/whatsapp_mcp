@@ -2,7 +2,7 @@ defmodule WhatsappMcp.Server do
   @moduledoc """
   MCP (Model Context Protocol) server implementation.
 
-  Implements JSON-RPC 2.0 over stdio for Claude Code integration.
+  Implements JSON-RPC 2.0 for stdio and HTTP transports.
   """
 
   use GenServer
@@ -11,7 +11,7 @@ defmodule WhatsappMcp.Server do
 
   require Logger
 
-  @protocol_version "2024-11-05"
+  @protocol_version "2025-03-26"
   @server_name "whatsapp-mcp"
   @server_version "0.1.0"
 
@@ -52,23 +52,28 @@ defmodule WhatsappMcp.Server do
 
   @impl true
   def handle_cast({:request, request}, state) do
-    response = handle_request(request, state)
-
-    case response do
-      {:reply, reply, new_state} ->
+    case handle_message(request) do
+      {:reply, reply} ->
         send_response(reply, state.stdout)
-        {:noreply, new_state}
+        state = if request["method"] == "initialize", do: %{state | initialized: true}, else: state
+        {:noreply, state}
 
-      {:noreply, new_state} ->
-        {:noreply, new_state}
+      :noreply ->
+        {:noreply, state}
     end
   end
 
-  # Request handlers
+  @doc "Dispatches a decoded JSON-RPC message without maintaining transport state."
+  @spec handle_message(term()) :: {:reply, map()} | :noreply
+  def handle_message(%{"method" => "initialize", "id" => id} = request) do
+    version =
+      case request["params"] do
+        %{"protocolVersion" => v} when v in [@protocol_version, "2024-11-05"] -> v
+        _ -> @protocol_version
+      end
 
-  defp handle_request(%{"method" => "initialize", "id" => id} = _request, state) do
     result = %{
-      "protocolVersion" => @protocol_version,
+      "protocolVersion" => version,
       "capabilities" => %{
         "tools" => %{}
       },
@@ -78,23 +83,23 @@ defmodule WhatsappMcp.Server do
       }
     }
 
-    {:reply, success_response(id, result), %{state | initialized: true}}
+    {:reply, success_response(id, result)}
   end
 
-  defp handle_request(%{"method" => "notifications/initialized"}, state) do
+  def handle_message(%{"method" => "notifications/initialized"}) do
     # Notification, no response needed
-    {:noreply, state}
+    :noreply
   end
 
-  defp handle_request(%{"method" => "tools/list", "id" => id}, state) do
+  def handle_message(%{"method" => "tools/list", "id" => id}) do
     result = %{
       "tools" => Tools.list_tools()
     }
 
-    {:reply, success_response(id, result), state}
+    {:reply, success_response(id, result)}
   end
 
-  defp handle_request(%{"method" => "tools/call", "id" => id, "params" => params}, state) do
+  def handle_message(%{"method" => "tools/call", "id" => id, "params" => params}) do
     tool_name = params["name"]
     arguments = params["arguments"] || %{}
 
@@ -122,16 +127,16 @@ defmodule WhatsappMcp.Server do
           }
       end
 
-    {:reply, success_response(id, result), state}
+    {:reply, success_response(id, result)}
   end
 
-  defp handle_request(%{"method" => method, "id" => id}, state) do
-    {:reply, error_response(id, -32_601, "Method not found: #{method}"), state}
+  def handle_message(%{"method" => method, "id" => id}) do
+    {:reply, error_response(id, -32_601, "Method not found: #{method}")}
   end
 
-  defp handle_request(_request, state) do
+  def handle_message(_request) do
     # Notification or malformed request, ignore
-    {:noreply, state}
+    :noreply
   end
 
   # Response helpers

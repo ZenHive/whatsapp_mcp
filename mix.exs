@@ -49,12 +49,12 @@ defmodule WhatsappMcp.MixProject do
       {:exqlite, "~> 0.44"},
       {:jason, "~> 1.4"},
       {:req, "~> 0.7"},
-      {:plug, "~> 1.20", only: [:dev, :test]},
+      {:plug, "~> 1.20"},
+      {:bandit, "~> 1.15"},
 
       # Dev/test
       {:ex_unit_json, "~> 0.6", only: [:dev, :test], runtime: false},
       {:tidewave, "~> 0.9", only: :dev},
-      {:bandit, "~> 1.15", only: :dev},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},
       {:styler, "~> 1.11", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

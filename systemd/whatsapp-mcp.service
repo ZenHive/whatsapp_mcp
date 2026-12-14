@@ -1,0 +1,13 @@
+[Unit]
+Description=WhatsApp MCP HTTP server
+
+[Service]
+Type=simple
+WorkingDirectory=/src/ZenHive/whatsapp_mcp
+Environment=PATH=%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+ExecStart=/src/ZenHive/whatsapp_mcp/bin/whatsapp-mcp-http
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

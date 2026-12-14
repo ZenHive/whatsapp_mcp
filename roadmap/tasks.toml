@@ -1443,3 +1443,18 @@ Once all tools are native (Tasks 52 + 53), remove the Go bridge entirely: delete
 """
 created_at = "2026-07-12"
 scored_at = "2026-07-12"
+
+[[task]]
+id = "55"
+phase = 12
+bundle = "architecture"
+status = "pending"
+title = "Polish Streamable HTTP MCP transport, docs, and tests"
+scores = { d = 3, b = 3, u = 4 }
+acceptance_criteria = ["POST /mcp returns HTTP 202 with an empty body for JSON-RPC notifications per MCP 2025-03-26 Streamable HTTP spec", "JSON-RPC batch arrays are dispatched or rejected explicitly rather than silently dropped as 202", "HttpPlug removes duplicate Host check and unused IPv6 loopback branches while keeping 127.0.0.1 bind and Origin validation", "Tests cover 413 payload limit, allowed 127.0.0.1 Origin, and direct Server.handle_message/1 protocol negotiation", "README.md and CLAUDE.md document the shared HTTP daemon and systemd user service alongside stdio"]
+out_of_scope = ["SSE streaming", "Bearer token authentication", "Go bridge changes (retired in native milestone)"]
+body = """
+Follow-up items from the cross-model review of the shared Streamable HTTP MCP transport (`WhatsappMcp.HttpPlug`): align 202 notification responses to an empty body, handle JSON-RPC batch arrays explicitly for MCP 2025-03-26 compliance, simplify the redundant host/IPv6 checks in `HttpPlug`, add missing edge-case tests (413 payload limit, `http://127.0.0.1` Origin, direct `Server.handle_message/1`), and update `README.md` and `CLAUDE.md` where they still describe stdio as the only transport.
+"""
+created_at = "2026-12-14"
+scored_at = "2026-12-14"
