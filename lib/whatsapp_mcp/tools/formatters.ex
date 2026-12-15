@@ -1433,7 +1433,7 @@ defmodule WhatsappMcp.Tools.Formatters do
         "\n### Parameters\n#{params}"
       end
 
-    usage_hint = "\n### Usage\ntool_call(name: \"#{name}\", arguments: {...})"
+    usage_hint = "\n### Usage\ntool_call(name: \"#{name}\", account: \"<alias from list_accounts>\", arguments: {...})"
 
     header <> params_section <> usage_hint
   end

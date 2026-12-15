@@ -147,6 +147,46 @@ If you want to drive the MCP server by hand (e.g. piping JSON-RPC for testing):
 mix run --no-halt -e "WhatsappMcp.Server.start_link([])"
 ```
 
+## Multiple accounts
+
+One MCP endpoint serves all numbers. The existing bridge on port 8080 keeps its
+session and the alias `primary`. On Linux, start each additional bridge from
+the repository root in a separate terminal, for example:
+
+```bash
+bin/whatsapp-bridge-account 18082 work
+```
+
+Scan the QR code in **Linked devices** on the intended WhatsApp account.
+Keep the terminal running. Reuse the same command to reconnect. Each additional
+number needs a unique local port (1024–65535 except 8080) and a unique alias
+matching `[a-z][a-z0-9_-]{0,31}`. The launcher reserves the alias before
+pairing. It keeps credentials, messages and media in
+`/data/whatsapp_mcp/<port>/store`. Protect this directory like the original
+`bridge/store`. The additional HTTP bridges listen on loopback.
+
+Call `tool_call` with `{"name":"list_accounts"}` to discover aliases, including
+offline ones. Once another alias is registered, specify `account` for every
+account operation, even if only one bridge is online. Check the phone number
+before sending. Example inputs for `tool_call`:
+
+```json
+{"name":"get_bridge_status","account":"work"}
+```
+
+```json
+{"name":"list_chats","account":"primary","arguments":{"limit":5}}
+```
+
+The MCP discovers accounts on every request. No client configuration change
+or MCP restart is needed when adding a number. If a named bridge is offline
+or its alias and port do not match, the request fails.
+
+To verify two paired accounts without sending messages, set
+`WHATSAPP_SECOND_ACCOUNT` to the additional alias and `WHATSAPP_PRIMARY_PHONE`
+and `WHATSAPP_SECOND_PHONE` to their international numbers (digits only).
+Run `mix test --include integration test/whatsapp_mcp/accounts_live_test.exs`.
+
 ## Using the MCP Tools
 
 The server uses a **lazy discovery pattern** - instead of exposing 50+ tool schemas, it exposes 3 wrapper tools:

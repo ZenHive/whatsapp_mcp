@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"net"
 	"net/http"
 
 	"go.mau.fi/whatsmeow"
@@ -10,34 +10,34 @@ import (
 
 // Server holds shared dependencies for HTTP handlers
 type Server struct {
-	client *whatsmeow.Client
-	store  *MessageStore
-	logger waLog.Logger
-	port   int
-	mux    *http.ServeMux
+	client  *whatsmeow.Client
+	store   *MessageStore
+	logger  waLog.Logger
+	account bridgeAccount
+	mux     *http.ServeMux
 }
 
 // NewServer creates a new Server with the given dependencies
-func NewServer(client *whatsmeow.Client, store *MessageStore, logger waLog.Logger, port int) *Server {
+func NewServer(client *whatsmeow.Client, store *MessageStore, logger waLog.Logger, account bridgeAccount) *Server {
 	return &Server{
-		client: client,
-		store:  store,
-		logger: logger,
-		port:   port,
-		mux:    http.NewServeMux(),
+		client:  client,
+		store:   store,
+		logger:  logger,
+		account: account,
+		mux:     http.NewServeMux(),
 	}
 }
 
 // Start initializes routes and starts the HTTP server
-func (s *Server) Start() {
+func (s *Server) Start(listener net.Listener) {
 	s.registerRoutes()
 
-	serverAddr := fmt.Sprintf(":%d", s.port)
+	serverAddr := listener.Addr()
 	s.logger.Infof("Starting REST API server on %s...", serverAddr)
 
 	// Run server in a goroutine so it doesn't block
 	go func() {
-		if err := http.ListenAndServe(serverAddr, s.mux); err != nil {
+		if err := http.Serve(listener, s.mux); err != nil {
 			s.logger.Errorf("REST API server error: %v", err)
 		}
 	}()

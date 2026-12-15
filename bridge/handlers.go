@@ -37,6 +37,10 @@ func convertNewsletterMetadata(nl *types.NewsletterMetadata) NewsletterMetadata 
 // handleHealth checks WhatsApp connection status
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	response := HealthResponse{Connected: s.client.IsConnected()}
+	if s.account.alias != "" {
+		response.AccountPort = s.account.port
+		response.Account = s.account.alias
+	}
 
 	if s.client.Store.ID != nil {
 		response.Phone = s.client.Store.ID.User

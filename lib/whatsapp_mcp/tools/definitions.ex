@@ -1082,6 +1082,14 @@ defmodule WhatsappMcp.Tools.Definitions do
         "required" => ["source_jid", "target_jid"]
       }
     },
+    "list_accounts" => %{
+      "name" => "list_accounts",
+      "brief" => "List WhatsApp account aliases",
+      "category" => "utility",
+      "description" =>
+        "List configured aliases, including offline accounts. Use get_bridge_status with each alias to check the phone number.",
+      "inputSchema" => %{"type" => "object", "properties" => %{}}
+    },
     "get_bridge_status" => %{
       "name" => "get_bridge_status",
       "brief" => "Check bridge connection status",
@@ -1140,13 +1148,17 @@ defmodule WhatsappMcp.Tools.Definitions do
     %{
       "name" => "tool_call",
       "description" =>
-        "Execute a WhatsApp tool by name with parameters. Use tool_get first to see the required parameters.",
+        "Execute a WhatsApp tool by name. Call list_accounts to discover aliases and tool_get for parameters.",
       "inputSchema" => %{
         "type" => "object",
         "properties" => %{
           "name" => %{
             "type" => "string",
             "description" => "Tool name to execute"
+          },
+          "account" => %{
+            "type" => "string",
+            "description" => "Alias from list_accounts. Required for account operations when multiple accounts exist."
           },
           "arguments" => %{
             "type" => "object",

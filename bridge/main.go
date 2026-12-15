@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -22,6 +23,30 @@ import (
 )
 
 func main() {
+	account, err := parseAccount(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	// Reserve the port before opening a session or showing a pairing code.
+	listener, err := net.Listen("tcp", account.address())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer listener.Close()
+	if account.alias != "" {
+		dir, err := account.register(accountRoot)
+		if err == nil {
+			err = os.Chdir(dir)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("WhatsApp account %s on port %d\n", account.alias, account.port)
+	}
+
 	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
 	logger.Infof("Starting WhatsApp client...")
@@ -179,8 +204,8 @@ func main() {
 	fmt.Println("\n✓ Connected to WhatsApp! Type 'help' for commands.")
 
 	// Start REST API server
-	server := NewServer(client, messageStore, logger, getAPIPort())
-	server.Start()
+	server := NewServer(client, messageStore, logger, account)
+	server.Start(listener)
 
 	// Create a channel to keep the main goroutine alive
 	exitChan := make(chan os.Signal, 1)

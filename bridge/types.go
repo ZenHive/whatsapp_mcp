@@ -262,9 +262,11 @@ type SendMessageResponse struct {
 
 // HealthResponse represents the response for the health check API
 type HealthResponse struct {
-	Connected bool   `json:"connected"`
-	Phone     string `json:"phone,omitempty"`
-	Name      string `json:"name,omitempty"`
+	AccountPort int    `json:"account_port,omitempty"`
+	Account     string `json:"account,omitempty"`
+	Connected   bool   `json:"connected"`
+	Phone       string `json:"phone,omitempty"`
+	Name        string `json:"name,omitempty"`
 }
 
 // DownloadMediaResponse represents the response for the download media API

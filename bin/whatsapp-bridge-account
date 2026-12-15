@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 || -z $1 || -z $2 ]]; then
+  echo "Usage: $0 PORT ALIAS" >&2
+  exit 2
+fi
+
+umask 077
+cd "$(dirname "$0")/../bridge"
+mkdir -p ../tmp
+go build -o ../tmp/whatsapp-bridge-account .
+exec ../tmp/whatsapp-bridge-account --account "$1" "$2"

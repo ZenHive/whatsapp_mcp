@@ -1537,7 +1537,8 @@ defmodule WhatsappMcp.Bridge do
     base_url = Keyword.get(opts, :base_url, @default_base_url)
     plug = Keyword.get(opts, :plug)
 
-    req = Req.new(base_url: base_url, receive_timeout: @request_timeout_ms, retry: false)
+    timeout = Keyword.get(opts, :receive_timeout, @request_timeout_ms)
+    req = Req.new(base_url: base_url, receive_timeout: timeout, retry: false, redirect: false)
 
     if plug do
       Req.merge(req, plug: plug)
