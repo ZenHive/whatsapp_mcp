@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/share/mise/shims:$PATH"
+export WHATSAPP_MCP_PORT="${WHATSAPP_MCP_PORT:-4099}"
+
+exec mix run --no-halt -e '{:ok, _} = WhatsappMcp.HttpPlug.start_supervised(port: String.to_integer(System.fetch_env!("WHATSAPP_MCP_PORT")))'

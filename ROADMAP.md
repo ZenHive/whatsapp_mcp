@@ -177,6 +177,7 @@ Task 41 ("Group Management") was split into sub-tasks 41a-41d (read, invite link
 | Task 47 | ✅ | 🎁 **architecture** · Manual Chat Merge for Unresolved LID Contacts [D:3/B:7/U:7 → Eff:2.33?] 🎯 |
 | Task 48 | ✅ | 🎁 **architecture** · Expose Contacts Store [D:2/B:8/U:8 → Eff:4.0?] 🎯 |
 | Task 49 | ✅ | 🎁 **architecture** · Go Bridge Refactoring [D:4/B:8/U:8 → Eff:2.0?] 🎯 |
+| Task 55 | ⬜ | 🎁 **architecture** · Polish Streamable HTTP MCP transport, docs, and tests [D:3/B:3/U:4 → Eff:1.17] 📋 |
 <!-- TASKS:END -->
 
 ---

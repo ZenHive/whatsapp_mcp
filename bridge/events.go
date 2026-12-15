@@ -16,8 +16,12 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 	chatJID := msg.Info.Chat.String()
 	sender := msg.Info.Sender.User
 
-	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages)
-	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, sender, logger)
+	// Get appropriate chat name (avoid using our own sender ID as chat name for outgoing messages)
+	chatNameFallbackSender := sender
+	if msg.Info.IsFromMe {
+		chatNameFallbackSender = ""
+	}
+	name := GetChatName(ctx, client, messageStore, msg.Info.Chat, chatJID, nil, chatNameFallbackSender, logger)
 
 	// Update chat in database with the message timestamp (stored in UTC for portability)
 	err := messageStore.StoreChat(chatJID, name, msg.Info.Timestamp.UTC())

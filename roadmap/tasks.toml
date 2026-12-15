@@ -1,6 +1,6 @@
 schema_version = 2
 project = "whatsapp_mcp"
-default_branch = "development"
+default_branch = "main"
 
 [phases.1]
 name = "Foundation"
@@ -61,6 +61,33 @@ status = "done"
 name = "Architecture & Developer Experience"
 order = 12
 status = "in_progress"
+
+[phases.13]
+name = "Native Connection Foundation"
+order = 13
+status = "pending"
+
+[phases.14]
+name = "Native Tool Rewiring"
+order = 14
+status = "pending"
+
+[phases.15]
+name = "Native Reads & Bridge Retirement"
+order = 15
+status = "pending"
+
+[milestones.native]
+name = "Native baileys_ex (drop the Go bridge)"
+order = 1
+status = "active"
+target_version = "0.3.0"
+description = "Proves baileys_ex fully replaces the Go/whatsmeow bridge in-process, with every existing MCP tool working and no Go sidecar."
+
+[bundles.native-migration]
+phase = 13
+order = 13
+description = "Replace the Go bridge with native Elixir baileys_ex"
 
 [bundles.foundation]
 phase = 1
@@ -1331,3 +1358,103 @@ acceptance_criteria = [
   "All functionality preserved",
   "No breaking changes to HTTP API",
 ]
+
+[[task]]
+id = "50"
+phase = 13
+bundle = "native-migration"
+milestone = "native"
+status = "pending"
+title = "Supervised baileys_ex connection under the app supervisor"
+scores = { d = 6, b = 8, u = 9 }
+acceptance_criteria = ["App boots a supervised baileys connection as a child of WhatsappMcp.Supervisor", "First-run QR pairing flow is documented and works end-to-end", "Connection survives the 515 restart and reconnects from persisted creds without a new scan", "Connection crash is restarted by the supervisor without taking down the app", "get_bridge_status reports live baileys connection/sync state (phone, name, connected?)"]
+out_of_scope = ["Rewiring any send/read tools (later tasks)", "Removing the Go bridge (Task 54)"]
+body = """
+Wire baileys_ex in as a supervised child of WhatsappMcp.Application (currently an empty supervisor). A dedicated connection process owns the WhatsApp socket: loads/persists auth via BaileysEx.Auth.NativeFilePersistence, exposes the QR-pairing surface for first-time linking, and handles the multi-device lifecycle — most importantly the stream-error 515 :restart_required that WhatsApp emits right after pairing (disconnect + reconnect from the just-saved creds). BaileysEx.connect links the socket to its caller, so the connection MUST live under supervision, never a transient request process (proven in the spike). Expose connection status (connecting / awaiting-qr / open / synced) so get_bridge_status can report native state instead of the Go bridge health check. Pass persisted.connect_opts into connect (it carries the Signal key-store); save_creds is arity-1 (takes the auth state from BaileysEx.auth_state/1). This is the foundation every other native tool builds on.
+"""
+created_at = "2026-07-12"
+scored_at = "2026-07-12"
+
+[[task]]
+id = "51"
+phase = 14
+bundle = "native-migration"
+milestone = "native"
+status = "pending"
+title = "Native message-history persistence from the baileys event stream"
+scores = { d = 8, b = 8, u = 8 }
+depends_on = [50]
+acceptance_criteria = ["Inbound messages from subscribe/2 are persisted with sender, chat, timestamp, media metadata", "Outbound (sent) messages are persisted too", "Chats and contacts are upserted from events (name, last_message_time)", "Schema supports search, before-timestamp pagination, and message-context queries", "Tested against simulated/replayed baileys events (no live account needed for unit tests)"]
+out_of_scope = ["Backfilling the existing Go-bridge messages.db", "Rewiring the read tools to use this store (Task 53)"]
+body = """
+baileys_ex is event-stream first; the Go bridge instead persisted everything to bridge/store/messages.db, which the read tools query directly. Build a native Exqlite-backed store fed from BaileysEx.subscribe/2: persist inbound and outbound messages, upsert chats and contacts as events arrive, and shape the schema so the existing read tools can serve full-text search, before-timestamp pagination, and message-context (before/after a target) queries. Start fresh from live events — backfilling the historical messages.db is out of scope (a possible later task). This replaces messages.db as the read source of truth; keep the schema close enough to the current read-tool queries that Task 53 is a rewire, not a redesign.
+"""
+created_at = "2026-07-12"
+scored_at = "2026-07-12"
+
+[[task]]
+id = "52"
+phase = 14
+bundle = "native-migration"
+milestone = "native"
+status = "pending"
+title = "Rewire write and action tools to baileys_ex"
+scores = { d = 7, b = 8, u = 8 }
+markers = ["parallel"]
+depends_on = [50]
+acceptance_criteria = ["Every write/group/newsletter/privacy/business/reject_call/download tool calls baileys and returns the current MCP response shape", "JID/phone and argument mapping matches baileys signatures", "Integration tests (tagged) exercise representative tools against a live linked account", "No write tool still calls the HTTP bridge"]
+out_of_scope = ["Read tools (Task 53)", "Removing the bridge code (Task 54)"]
+body = """
+Point every write/action MCP handler at BaileysEx functions instead of the HTTP Go bridge, preserving each tool's existing MCP input/output contract. Covers: send_message, send_file, send_audio_message, create_poll; the group_* tools (list/info/invite-link/join/create/leave/update-name/description/settings/manage-members) mapping to BaileysEx.group_* and community_*; newsletter_* (list/info/messages/follow/unfollow); privacy (get/set), business profile, reject_call; and download_media. Translate phone/JID formats and argument shapes to the baileys signatures (e.g. group_participants_update/5 action atoms, group_invite_code/3). Independent of Task 51 (touches Tools handlers, not the persistence store), so it runs in parallel. Pin behaviour with integration tests tagged against a live linked account per the project's integration-testing conventions.
+"""
+created_at = "2026-07-12"
+scored_at = "2026-07-12"
+
+[[task]]
+id = "53"
+phase = 15
+bundle = "native-migration"
+milestone = "native"
+status = "pending"
+title = "Rewire read tools to the native store"
+scores = { d = 6, b = 7, u = 7 }
+depends_on = [51]
+acceptance_criteria = ["Every read tool serves from the native store, not messages.db", "Pagination, before-timestamp, and message-context behaviour is preserved", "Contact/chat resolution (phone <-> JID, groups) still works", "Tests cover each read tool against seeded native-store data"]
+out_of_scope = ["Deleting the bridge (Task 54)"]
+body = """
+Point the read/query MCP handlers at the native Exqlite store from Task 51 instead of the Go bridge's messages.db: list_chats, get_messages, search_messages, search_contacts, get_chat, get_direct_chat_by_contact, get_message_context, get_last_interaction, get_contact_chats. Preserve pagination (limit/offset), the before-timestamp filter, and context (before/after a target message) semantics so the tool contracts are unchanged. This is the last consumer of the bridge's database, so completing it (with Task 52) leaves the Go bridge unused.
+"""
+created_at = "2026-07-12"
+scored_at = "2026-07-12"
+
+[[task]]
+id = "54"
+phase = 15
+bundle = "native-migration"
+milestone = "native"
+status = "pending"
+title = "Retire the Go bridge"
+scores = { d = 4, b = 6, u = 6 }
+depends_on = [52, 53]
+acceptance_criteria = ["bridge/ directory and WhatsappMcp.Bridge removed", "No references to localhost:8080 / the Go bridge remain in code, config, mix.exs, or docs", "App runs fully native with no Go sidecar", "README.md and CLAUDE.md reflect the native architecture"]
+out_of_scope = ["Backfilling historical messages (separate potential task)"]
+body = """
+Once all tools are native (Tasks 52 + 53), remove the Go bridge entirely: delete the bridge/ directory (main.go, handlers, store), the WhatsappMcp.Bridge HTTP client, bridge-specific paths/config in WhatsappMcp.Config, scripts/clean_bridge_store.sh, and the Go source references in mix.exs package files. Update README.md and CLAUDE.md to describe the native single-process architecture (no localhost:8080, no separate Go terminal, QR pairing handled in-app). Verify nothing references the bridge or port 8080.
+"""
+created_at = "2026-07-12"
+scored_at = "2026-07-12"
+
+[[task]]
+id = "55"
+phase = 12
+bundle = "architecture"
+status = "pending"
+title = "Polish Streamable HTTP MCP transport, docs, and tests"
+scores = { d = 3, b = 3, u = 4 }
+acceptance_criteria = ["POST /mcp returns HTTP 202 with an empty body for JSON-RPC notifications per MCP 2025-03-26 Streamable HTTP spec", "JSON-RPC batch arrays are dispatched or rejected explicitly rather than silently dropped as 202", "HttpPlug removes duplicate Host check and unused IPv6 loopback branches while keeping 127.0.0.1 bind and Origin validation", "Tests cover 413 payload limit, allowed 127.0.0.1 Origin, and direct Server.handle_message/1 protocol negotiation", "README.md and CLAUDE.md document the shared HTTP daemon and systemd user service alongside stdio"]
+out_of_scope = ["SSE streaming", "Bearer token authentication", "Go bridge changes (retired in native milestone)"]
+body = """
+Follow-up items from the cross-model review of the shared Streamable HTTP MCP transport (`WhatsappMcp.HttpPlug`): align 202 notification responses to an empty body, handle JSON-RPC batch arrays explicitly for MCP 2025-03-26 compliance, simplify the redundant host/IPv6 checks in `HttpPlug`, add missing edge-case tests (413 payload limit, `http://127.0.0.1` Origin, direct `Server.handle_message/1`), and update `README.md` and `CLAUDE.md` where they still describe stdio as the only transport.
+"""
+created_at = "2026-12-14"
+scored_at = "2026-12-14"

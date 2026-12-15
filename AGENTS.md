@@ -173,6 +173,31 @@ Overriding the user's discernible intent — deferring, building differently, sk
 - Surface ≠ block: "doing X instead of Y because Z — say if wrong", then proceed. Don't gate on a question.
 - A stronger model makes silent overrides *harder* to spot — the rationalization is more fluent.
 
+## Stack is chosen per idea — never by default
+
+The user is language-agnostic, has no Elixir preference and does not read most code. "The user's repos are Elixir" is never a reason.
+
+**Assume web, desktop and mobile will be wanted** unless the user explicitly rules them out. Never pick a stack that silently forecloses a platform.
+
+Decide in this order:
+1. **Platforms → UI stack.** Multi-platform → TypeScript (React + Expo + Tauri/Electron) or Flutter. Elixir/LiveView only for explicitly web-only.
+2. **Official SDKs.** Use maintained official libraries (ccxt, viem, alloy, go-ethereum, protocol SDKs) in their language. Never port them.
+3. **Known over own.** Product code sits directly on libraries AI agents know from training. Every library the user would own needs explicit approval, with the reason nothing known solves it stated in the task.
+4. **Backend by main workload:**
+   - multi-platform app → TypeScript end to end (chain via viem, exchanges via ccxt)
+   - many long-lived stateful connections → Elixir
+   - standalone integration service / worker with official SDKs in Go → Go
+   - bounded core: EVM simulation (revm), heavy compute, Tauri backend → Rust
+   - research / quant / ML → Python, not as default for long-running services
+   - one backend language per app; a second only for a bounded core
+5. **Maintenance cost.** Every library, package and publish is a permanent obligation.
+
+Existing Elixir apps keep their backend; new clients (mobile/desktop) attach via API (e.g. Ash JSON API) in the UI stack of rule 1. No rewrite without an oracle.
+
+State the stack and the deciding criterion. A Hex publish as "distribution bet" (`portfolio-strategy.md`) is not approval.
+
+Evidence (2026-09 audit): 21 Hex packages, no external dependents, ~99 releases in 90 days; ~62 in `onchain-stack` + `mpp`, which reimplement alloy/revm/viem and the official MPP SDKs. `bourse` (113k LOC) duplicates `ccxt` (official Rust + Go + TS for all 11 venues). LiveView Native is still pre-1.0 (0.4.0-rc.1, 2026-03), Android unfinished, online-only.
+
 ## Never start the Phoenix server
 
 Always already running. Never `mix phx.server`. Assume localhost:4000. To verify behavior, ask the user to check the browser.
@@ -404,24 +429,9 @@ git worktree prune
 
 To start working in a new worktree, open a fresh Claude Code session in that directory: `claude` from `~/_DATA/worktrees/<repo>/<id>/`.
 
-## After PR Merge — `audit-review` Is Deferred
+## After PR Merge — Audit Is Deferred
 
-`review:audit-review` catches hygiene drift (extractions, doc gaps, missing TODO markers, ROADMAP/CHANGELOG drift) that pre-commit `code-review` may have skipped, writes `.audit/<sha>.md` reports, and lands one `audit(...)` commit on the default branch.
-
-**Not chained off `gh pr merge`.** The post-merge tail ends at branch cleanup. The `review` plugin's SessionStart hook (`check-unaudited-commits.sh`, ≥3 unaudited threshold) surfaces accumulated tails next session:
-
-```
-/review:audit-status        # read-only snapshot of unaudited commits per branch
-Skill(audit-review) <range>        # batched audit over the accumulated range
-```
-
-`<range>` is typically `<last-audit-sha>..<default-branch-HEAD>` — one batched pass covers all merge SHAs since the last audit.
-
-**Manual override:** `/review:audit-review [<sha>|<range>]` for catch-up audits, batch passes, or compliance asks.
-
-**Tiny-commit fast path.** For commits ≤100 LOC AND no `lib/` (or language equivalent) touched, the skill skips Codex dispatch and writes a `verdict: clean — fast-path` report. No separate skip flag needed; if every commit in the range is fast-path-eligible, the audit is cosmetic and ends in seconds.
-
-**Why deferred, not chained.** Bots (CodeRabbit, Copilot, Codex's GitHub bot) run between PR-open and merge, so auditing pre-bot risks re-auditing. The audit commit lands on the default branch where it's durable. Batching N merges into one pass is strictly cheaper than N synchronous passes, and `.audit/<sha>.md` artifacts indexed off merge SHAs in default-branch history remain the canonical inspection surface.
+Post-merge audit is **not chained off `gh pr merge`**; the post-merge tail ends at branch cleanup. In harness-driven repos the audit is harness's post-merge QA (see `harness-workflow.md`); elsewhere it is the full-QA pass defined in `verification-policy.md`, run on the landed revision as a separate, nonblocking responsibility. Batching N merges into one pass is strictly cheaper than N synchronous passes, and bots (CodeRabbit, Copilot, Codex's GitHub bot) run between PR-open and merge, so auditing pre-bot risks re-auditing.
 
 ## PR Auto-Merge — Set It When You Open
 
@@ -480,7 +490,7 @@ A project can opt out of the worktree workflow by pinning a memory file under `~
 - `~/.claude/includes/critical-rules.md` § "Git Commit / Push / PR-Create — Allowed by Default" + § "STAGE PATH-SCOPED" — commits are allowed; staging stays path-scoped
 - `~/.claude/includes/delegation-rules.md` — strict rules that stay strict (cloud-agent branches); auto-merge loosened for cloud-agent PRs
 - `~/.claude/includes/task-prioritization.md` § "Parallel Work (`parallel` marker)" — when roadmap-tracked work uses worktrees
-- `review:audit-review` skill — the post-merge hygiene pass
+- `verification-policy.md` § Post-merge audit + QA, `harness-workflow.md` — the post-merge pass
 
 <!-- @-import: ~/.claude/includes/task-prioritization.md -->
 ## Task Prioritization Framework
@@ -542,7 +552,7 @@ Mark independent tasks with the `parallel` marker (`rmap mark <id> +parallel`, o
 
 ### Ceremony Floor — When NOT to Open a Task
 
-**Scope:** applies to **review-surface findings** (`review:code-review` pre-commit; `review:audit-review` post-merge). Discoveries during `/research`, `/plan`, or implementation follow the discovery-capture rules (file via `rmap new`) — not this floor.
+**Scope:** applies to **review-surface findings** (pre-commit `/code-review`; post-merge audit per `verification-policy.md`). Discoveries during `/research`, `/plan`, or implementation follow the discovery-capture rules (file via `rmap new`) — not this floor.
 
 Findings during code review or PR review have a ceremony floor below which they are NEVER tracked as `rmap` tasks. The roadmap-as-queue earns its overhead only when work spans sessions; an inline `defp` extraction does not.
 
@@ -675,7 +685,7 @@ Do not phrase a source-level proof as evidence about deployed bytecode. Financia
 
 ### Pre-Creation Gate
 
-Run all 6 before `rmap new`. Any fail → defer / merge / rewrite. Do not create the task.
+Run all 7 before `rmap new`. Any fail → defer / merge / rewrite. Do not create the task.
 
 **1. Baseline before optimization.** Quality / normalization / fuzzy-match / ML / multi-variant / observability-depth tasks score U:low until the raw single-path version is shipped.
 - "Cheaper to build now than retrofit" is not a valid score input.
@@ -710,7 +720,10 @@ Run all 6 before `rmap new`. Any fail → defer / merge / rewrite. Do not create
 - **The orchestrator asks before it dispatches.** A pending task carrying named open decisions is dispatch-*ready*, not dispatch-*now*: the driving AI reads the body when it picks the task up, puts those questions to the human, folds the answers into `body`/`acceptance_criteria` (per § "Observable Results and Reality Contracts" — an answer that stays in chat is invisible to the implementer), and only then dispatches. That obligation is the orchestrator's, on the seat that already reads task bodies to plan a wave — it is not something the queue mechanism enforces for it. **🚨 That seat does not exist in a project on `dispatch_mode: "auto"`** — a cron poller dispatches the ready set unattended and reads no bodies, so an open decision filed there is addressed to nobody and gets answered silently by the implementer. Check `autonomy-status` before filing; under auto-dispatch, decide it yourself and write the decision in (vetoable, with an evidence gate when a premise could flip it). Full rule: `harness-workflow.md` § "The routing gate fires at `assignee =`".
 - Test: for each decision the human owns, is it written in `body` as an answerable question? A task routed `human` or parked `blocked` because "the human needs to weigh in" has mis-encoded a briefing as a routing or blocking fact.
 
-Pass all 6 → write body (next section).
+**7. Stack decided on the merits.** A task that creates a project, library or client names its target platforms, its stack and the deciding criterion (`critical-rules.md` § Stack is chosen per idea). An own library or a port is not filed without explicit user approval.
+- Test: point to the stack sentence in `body`. "The repo/user is Elixir" alone fails.
+
+Pass all 7 → write body (next section).
 
 ### 🚨 Re-Generalize an Agent's Decomposition Before Filing
 

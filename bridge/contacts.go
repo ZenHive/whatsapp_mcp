@@ -42,9 +42,11 @@ func getGroupChatName(ctx context.Context, client *whatsmeow.Client, jid types.J
 	}
 
 	// Try group info from WhatsApp
-	groupInfo, err := client.GetGroupInfo(ctx, jid)
-	if err == nil && groupInfo.Name != "" {
-		return groupInfo.Name
+	if client != nil {
+		groupInfo, err := client.GetGroupInfo(ctx, jid)
+		if err == nil && groupInfo.Name != "" {
+			return groupInfo.Name
+		}
 	}
 
 	// Fallback name for groups
@@ -54,11 +56,13 @@ func getGroupChatName(ctx context.Context, client *whatsmeow.Client, jid types.J
 // getContactChatName determines the name for an individual contact
 func getContactChatName(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, sender string, logger waLog.Logger) string {
 	// Try to get contact name from WhatsApp's contact store
-	contact, err := client.Store.Contacts.GetContact(ctx, jid)
-	if err == nil && contact.FullName != "" {
-		// Cache the contact name for future lookups (especially useful for @lid contacts)
-		cacheContactName(messageStore, chatJID, jid.User, contact.FullName, logger)
-		return contact.FullName
+	if client != nil && client.Store != nil && client.Store.Contacts != nil {
+		contact, err := client.Store.Contacts.GetContact(ctx, jid)
+		if err == nil && contact.FullName != "" {
+			// Cache the contact name for future lookups (especially useful for @lid contacts)
+			cacheContactName(messageStore, chatJID, jid.User, contact.FullName, logger)
+			return contact.FullName
+		}
 	}
 
 	// Fallback to sender

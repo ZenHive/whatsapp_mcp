@@ -15,8 +15,49 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// extractTextContent extracts text content from a WhatsApp message
+// unwrapMessage unwraps WhatsApp container messages (ephemeral, view-once, document-with-caption)
+// so text and media extractors see the inner payload.
+func unwrapMessage(msg *waProto.Message) *waProto.Message {
+	for range 5 {
+		if msg == nil {
+			return nil
+		}
+		switch {
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			msg = msg.GetEphemeralMessage().GetMessage()
+		case msg.GetViewOnceMessage().GetMessage() != nil:
+			msg = msg.GetViewOnceMessage().GetMessage()
+		case msg.GetViewOnceMessageV2().GetMessage() != nil:
+			msg = msg.GetViewOnceMessageV2().GetMessage()
+		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
+		default:
+			return msg
+		}
+	}
+	return msg
+}
+
+// preferredMediaPath chooses the download path/URL to store, preferring DirectPath
+// (the canonical field whatsmeow.Download uses) especially when it carries signed auth query params.
+func preferredMediaPath(directPath, rawURL string) string {
+	directHasQuery := strings.Contains(directPath, "?")
+	urlHasQuery := strings.Contains(rawURL, "?")
+	switch {
+	case directPath != "" && directHasQuery:
+		return directPath
+	case rawURL != "" && urlHasQuery:
+		return rawURL
+	case directPath != "":
+		return directPath
+	default:
+		return rawURL
+	}
+}
+
+// extractTextContent extracts text content (including captions, locations, and polls) from a WhatsApp message
 func extractTextContent(msg *waProto.Message) string {
+	msg = unwrapMessage(msg)
 	if msg == nil {
 		return ""
 	}
@@ -27,12 +68,135 @@ func extractTextContent(msg *waProto.Message) string {
 	if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
 		return extendedText.GetText()
 	}
+	if img := msg.GetImageMessage(); img != nil {
+		if caption := img.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if vid := msg.GetVideoMessage(); vid != nil {
+		if caption := vid.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if doc := msg.GetDocumentMessage(); doc != nil {
+		if caption := doc.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if loc := msg.GetLocationMessage(); loc != nil {
+		label := loc.GetName()
+		if addr := loc.GetAddress(); addr != "" {
+			if label != "" {
+				label += ", " + addr
+			} else {
+				label = addr
+			}
+		}
+		if label != "" {
+			return fmt.Sprintf("[Location] %s (%.6f, %.6f)", label, loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+		}
+		return fmt.Sprintf("[Location] %.6f, %.6f", loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+	}
+	poll := msg.GetPollCreationMessage()
+	if poll == nil {
+		poll = msg.GetPollCreationMessageV3()
+	}
+	if poll != nil {
+		opts := make([]string, 0, len(poll.GetOptions()))
+		for _, o := range poll.GetOptions() {
+			if name := o.GetOptionName(); name != "" {
+				opts = append(opts, name)
+			}
+		}
+		if len(opts) > 0 {
+			return fmt.Sprintf("[Poll] %s (%s)", poll.GetName(), strings.Join(opts, ", "))
+		}
+		return fmt.Sprintf("[Poll] %s", poll.GetName())
+	}
 
 	return ""
 }
 
-// sendWhatsAppMessage sends a WhatsApp message to the specified recipient
-func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipient string, message string, mediaPath string, logger waLog.Logger) (bool, string) {
+// persistSentMessage stores a message sent by this bridge client in the local SQLite database.
+// WhatsApp does not echo a client's own sent messages back as events.Message, so without
+// persisting on send, MCP-sent messages are invisible to read tools.
+func persistSentMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, recipientJID types.JID, resp whatsmeow.SendResponse, msg *waProto.Message, logger waLog.Logger) {
+	if messageStore == nil || msg == nil {
+		return
+	}
+
+	chatJID := resp.Chat
+	if chatJID.IsEmpty() {
+		chatJID = recipientJID
+	}
+	chatJIDStr := chatJID.String()
+
+	msgID := string(resp.ID)
+	if msgID == "" {
+		return
+	}
+
+	sender := resp.Sender.User
+	if sender == "" && client != nil && client.Store != nil {
+		if chatJID.Server == types.HiddenUserServer && !client.Store.LID.IsEmpty() {
+			sender = client.Store.LID.User
+		} else if client.Store.ID != nil {
+			sender = client.Store.ID.User
+		}
+	}
+
+	timestamp := resp.Timestamp
+	if timestamp.IsZero() {
+		timestamp = time.Now()
+	}
+	timestamp = timestamp.UTC()
+
+	content := extractTextContent(msg)
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg)
+	if content == "" && mediaType == "" {
+		return
+	}
+
+	name := GetChatName(ctx, client, messageStore, chatJID, chatJIDStr, nil, "", logger)
+
+	// Bound SQLite persistence latency so a busy DB never blows the caller's HTTP timeout after send succeeded
+	persistCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	// If we sent to a phone JID and WhatsApp returned a LID chat, record the LID->phone link in contacts
+	if chatJID.Server == types.HiddenUserServer && recipientJID.Server == types.DefaultUserServer && recipientJID.User != "" {
+		if err := messageStore.StoreContactContext(persistCtx, chatJIDStr, recipientJID.User, name); err != nil && logger != nil {
+			logger.Warnf("Failed to store LID contact mapping for %s: %v", chatJIDStr, err)
+		}
+	}
+
+	if err := messageStore.StoreChatContext(persistCtx, chatJIDStr, name, timestamp); err != nil && logger != nil {
+		logger.Warnf("Failed to store chat for sent message: %v", err)
+	}
+
+	err := messageStore.StoreMessageContext(
+		persistCtx,
+		msgID,
+		chatJIDStr,
+		sender,
+		content,
+		timestamp,
+		true,
+		mediaType,
+		filename,
+		url,
+		mediaKey,
+		fileSHA256,
+		fileEncSHA256,
+		fileLength,
+	)
+	if err != nil && logger != nil {
+		logger.Warnf("Failed to store sent message %s: %v", msgID, err)
+	}
+}
+
+// sendWhatsAppMessage sends a WhatsApp message to the specified recipient and persists it locally
+func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, logger waLog.Logger) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -54,10 +218,12 @@ func sendWhatsAppMessage(ctx context.Context, client *whatsmeow.Client, recipien
 		}
 	}
 
-	_, err = client.SendMessage(ctx, recipientJID, msg)
+	resp, err := client.SendMessage(ctx, recipientJID, msg)
 	if err != nil {
 		return false, fmt.Sprintf("Error sending message: %v", err)
 	}
+
+	persistSentMessage(ctx, client, messageStore, recipientJID, resp, msg, logger)
 
 	return true, fmt.Sprintf("Message sent to %s", recipient)
 }
@@ -197,6 +363,7 @@ func extractFilename(path string) string {
 
 // extractMediaInfo extracts media information from a WhatsApp message
 func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, url string, mediaKey []byte, fileSHA256 []byte, fileEncSHA256 []byte, fileLength uint64) {
+	msg = unwrapMessage(msg)
 	if msg == nil {
 		return "", "", "", nil, nil, nil, 0
 	}
@@ -205,17 +372,17 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 
 	if img := msg.GetImageMessage(); img != nil {
 		return "image", "image_" + timestamp + ".jpg",
-			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
+			preferredMediaPath(img.GetDirectPath(), img.GetURL()), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
 	}
 
 	if vid := msg.GetVideoMessage(); vid != nil {
 		return "video", "video_" + timestamp + ".mp4",
-			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
+			preferredMediaPath(vid.GetDirectPath(), vid.GetURL()), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
 	}
 
 	if aud := msg.GetAudioMessage(); aud != nil {
 		return "audio", "audio_" + timestamp + ".ogg",
-			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
+			preferredMediaPath(aud.GetDirectPath(), aud.GetURL()), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
 	}
 
 	if doc := msg.GetDocumentMessage(); doc != nil {
@@ -224,7 +391,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 			filename = "document_" + timestamp
 		}
 		return "document", filename,
-			doc.GetURL(), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
+			preferredMediaPath(doc.GetDirectPath(), doc.GetURL()), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
 	}
 
 	return "", "", "", nil, nil, nil, 0

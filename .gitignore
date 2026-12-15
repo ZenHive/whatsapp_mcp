@@ -33,3 +33,6 @@ bridge/whatsapp-client
 
 # Hex docs cache (Tidewave)
 .hex-docs/
+
+# Local dependency audit markers
+.dep-audit-watch.json

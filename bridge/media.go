@@ -3,15 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -61,21 +66,31 @@ func sanitizePath(s string) string {
 
 // downloadMedia downloads media from a WhatsApp message
 func downloadMedia(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string, logger waLog.Logger) (bool, string, string, string, error) {
-	// Get media info from database
-	mediaInfo, err := getMediaInfoFromDB(messageStore, messageID, chatJID)
+	// Get media info from database (resolving linked LID/PN JIDs if needed)
+	mediaInfo, err := getMediaInfoFromDB(ctx, client, messageStore, messageID, chatJID)
 	if err != nil {
 		return false, "", "", "", err
 	}
 
-	// Prepare file path
-	localPath, absPath, err := prepareMediaPath(chatJID, mediaInfo.filename)
+	effectiveChatJID := mediaInfo.chatJID
+	if effectiveChatJID == "" {
+		effectiveChatJID = chatJID
+	}
+
+	// Prepare file path (prefixed with messageID to avoid filename collisions within a chat)
+	localPath, absPath, err := prepareMediaPath(effectiveChatJID, messageID, mediaInfo.filename)
 	if err != nil {
 		return false, "", "", "", err
 	}
 
-	// Check if file already exists
+	// Check if file already exists at the message-scoped path
 	if _, err := os.Stat(localPath); err == nil {
 		return true, mediaInfo.mediaType, mediaInfo.filename, absPath, nil
+	}
+
+	// Check for a legacy unprefixed cached file matching this message's SHA-256
+	if legacyAbs, ok := findVerifiedLegacyMediaPath(effectiveChatJID, mediaInfo.filename, mediaInfo.fileSHA256); ok {
+		return true, mediaInfo.mediaType, mediaInfo.filename, legacyAbs, nil
 	}
 
 	// Validate we have all required info for download
@@ -83,7 +98,7 @@ func downloadMedia(ctx context.Context, client *whatsmeow.Client, messageStore *
 		return false, "", "", "", err
 	}
 
-	logger.Infof("Downloading media for message %s in chat %s...", messageID, chatJID)
+	logger.Infof("Downloading media for message %s in chat %s...", messageID, effectiveChatJID)
 
 	// Download and save the media
 	if err := downloadAndSaveMedia(ctx, client, mediaInfo, localPath, logger); err != nil {
@@ -95,6 +110,7 @@ func downloadMedia(ctx context.Context, client *whatsmeow.Client, messageStore *
 
 // mediaInfo holds the information needed to download media
 type mediaInfo struct {
+	chatJID       string
 	mediaType     string
 	filename      string
 	url           string
@@ -104,15 +120,67 @@ type mediaInfo struct {
 	fileLength    uint64
 }
 
-// getMediaInfoFromDB retrieves media information from the database
-func getMediaInfoFromDB(messageStore *MessageStore, messageID, chatJID string) (*mediaInfo, error) {
-	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength, err := messageStore.GetMediaInfo(messageID, chatJID)
+// resolveLinkedChatJID returns the alternate LID or phone-number JID for chatJID if known.
+func resolveLinkedChatJID(ctx context.Context, client *whatsmeow.Client, chatJID string) string {
+	if client == nil || client.Store == nil || client.Store.LIDs == nil {
+		return ""
+	}
+	parsed, err := types.ParseJID(chatJID)
 	if err != nil {
-		// Try basic info as fallback
-		mediaType, filename, err = messageStore.GetBasicMediaInfo(messageID, chatJID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to find message: %v", err)
+		return ""
+	}
+	switch parsed.Server {
+	case types.DefaultUserServer:
+		if lid, err := client.Store.LIDs.GetLIDForPN(ctx, parsed); err == nil && !lid.IsEmpty() {
+			return lid.String()
 		}
+	case types.HiddenUserServer:
+		if pn, err := client.Store.LIDs.GetPNForLID(ctx, parsed); err == nil && !pn.IsEmpty() {
+			return pn.String()
+		}
+	}
+	return ""
+}
+
+// getMediaInfoFromDB retrieves media information from the database for chatJID or a proven linked LID/PN alias
+func getMediaInfoFromDB(ctx context.Context, client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (*mediaInfo, error) {
+	candidates := []string{chatJID}
+	seen := map[string]struct{}{chatJID: {}}
+	addCandidate := func(jid string) {
+		if jid == "" {
+			return
+		}
+		if _, ok := seen[jid]; ok {
+			return
+		}
+		seen[jid] = struct{}{}
+		candidates = append(candidates, jid)
+	}
+
+	if altJID := resolveLinkedChatJID(ctx, client, chatJID); altJID != "" {
+		addCandidate(altJID)
+	}
+	for _, linkedJID := range messageStore.GetLinkedJIDs(chatJID) {
+		addCandidate(linkedJID)
+	}
+
+	var resolvedChatJID, mediaType, filename, mediaURL string
+	var mediaKey, fileSHA256, fileEncSHA256 []byte
+	var fileLength uint64
+	var lastErr error
+
+	for _, candidate := range candidates {
+		mt, fn, u, mk, sha, encSha, fl, err := messageStore.GetMediaInfo(messageID, candidate)
+		if err == nil {
+			resolvedChatJID = candidate
+			mediaType, filename, mediaURL, mediaKey, fileSHA256, fileEncSHA256, fileLength = mt, fn, u, mk, sha, encSha, fl
+			lastErr = nil
+			break
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("failed to find message: %v", lastErr)
 	}
 
 	if mediaType == "" {
@@ -120,9 +188,10 @@ func getMediaInfoFromDB(messageStore *MessageStore, messageID, chatJID string) (
 	}
 
 	return &mediaInfo{
+		chatJID:       resolvedChatJID,
 		mediaType:     mediaType,
 		filename:      filename,
-		url:           url,
+		url:           mediaURL,
 		mediaKey:      mediaKey,
 		fileSHA256:    fileSHA256,
 		fileEncSHA256: fileEncSHA256,
@@ -130,8 +199,59 @@ func getMediaInfoFromDB(messageStore *MessageStore, messageID, chatJID string) (
 	}, nil
 }
 
+const maxFilenameBytes = 255
+
+// truncateFilenameBytes truncates name to at most maxBytes bytes while preserving its extension and UTF-8 validity.
+func truncateFilenameBytes(name string, maxBytes int) string {
+	if len(name) <= maxBytes {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) >= maxBytes {
+		ext = ""
+	}
+	stemLimit := maxBytes - len(ext)
+	stem := name[:len(name)-len(ext)]
+	for len(stem) > stemLimit {
+		_, size := utf8.DecodeLastRuneInString(stem)
+		if size <= 0 {
+			stem = stem[:stemLimit]
+			break
+		}
+		stem = stem[:len(stem)-size]
+	}
+	return stem + ext
+}
+
+// findVerifiedLegacyMediaPath checks whether a pre-prefix cached file at store/<chat>/<filename>
+// exists and matches expectedSHA256, so previously downloaded media remains accessible after CDN expiry.
+func findVerifiedLegacyMediaPath(chatJID, filename string, expectedSHA256 []byte) (string, bool) {
+	if filename == "" || len(expectedSHA256) != sha256.Size {
+		return "", false
+	}
+	legacyPath := filepath.Join("store", sanitizePath(chatJID), sanitizePath(filename))
+	f, err := os.Open(legacyPath)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", false
+	}
+	if !bytes.Equal(h.Sum(nil), expectedSHA256) {
+		return "", false
+	}
+	absPath, err := filepath.Abs(legacyPath)
+	if err != nil {
+		return "", false
+	}
+	return absPath, true
+}
+
 // prepareMediaPath creates the directory and returns paths for saving media
-func prepareMediaPath(chatJID, filename string) (localPath, absPath string, err error) {
+func prepareMediaPath(chatJID, messageID, filename string) (localPath, absPath string, err error) {
 	safeChatJID := sanitizePath(chatJID)
 	chatDir := filepath.Join("store", safeChatJID)
 
@@ -140,7 +260,17 @@ func prepareMediaPath(chatJID, filename string) (localPath, absPath string, err 
 	}
 
 	safeFilename := sanitizePath(filename)
-	localPath = filepath.Join(chatDir, safeFilename)
+	safeMsgID := sanitizePath(messageID)
+	diskName := safeFilename
+	if safeMsgID != "" {
+		if safeFilename != "" {
+			diskName = safeMsgID + "_" + safeFilename
+		} else {
+			diskName = safeMsgID
+		}
+	}
+	diskName = truncateFilenameBytes(diskName, maxFilenameBytes)
+	localPath = filepath.Join(chatDir, diskName)
 
 	absPath, err = filepath.Abs(localPath)
 	if err != nil {
@@ -207,17 +337,27 @@ func getWhatsAppMediaType(mediaType string) (whatsmeow.MediaType, error) {
 	}
 }
 
-// extractDirectPathFromURL extracts the direct path from a WhatsApp media URL
-func extractDirectPathFromURL(url string) string {
-	parts := strings.SplitN(url, ".net/", 2)
-	if len(parts) < 2 {
-		return url
+// extractDirectPathFromURL extracts the WhatsApp DirectPath (including required auth query
+// parameters like ccb/oh/oe) from a full media URL, or returns an existing DirectPath as-is.
+func extractDirectPathFromURL(rawURL string) string {
+	if strings.HasPrefix(rawURL, "/") {
+		return rawURL
 	}
 
-	pathPart := parts[1]
-	pathPart = strings.SplitN(pathPart, "?", 2)[0]
+	if parsed, err := url.Parse(rawURL); err == nil && parsed.Path != "" {
+		escapedPath := parsed.EscapedPath()
+		if parsed.RawQuery != "" {
+			return escapedPath + "?" + parsed.RawQuery
+		}
+		return escapedPath
+	}
 
-	return "/" + pathPart
+	parts := strings.SplitN(rawURL, ".net/", 2)
+	if len(parts) < 2 {
+		return rawURL
+	}
+
+	return "/" + parts[1]
 }
 
 // analyzeOggOpus extracts duration and generates a waveform from an Ogg Opus file

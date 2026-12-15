@@ -68,7 +68,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Infof("Received request to send message to %s", req.Recipient)
 
-	success, message := sendWhatsAppMessage(r.Context(), s.client, req.Recipient, req.Message, req.MediaPath, s.logger)
+	success, message := sendWhatsAppMessage(r.Context(), s.client, s.store, req.Recipient, req.Message, req.MediaPath, s.logger)
 	s.logger.Infof("Message sent: success=%t message=%s", success, message)
 
 	if !success {
@@ -398,10 +398,13 @@ func (s *Server) handleReply(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	if _, err := s.client.SendMessage(context.Background(), recipientJID, replyMsg); err != nil {
+	resp, err := s.client.SendMessage(context.Background(), recipientJID, replyMsg)
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to send reply: %v", err))
 		return
 	}
+
+	persistSentMessage(r.Context(), s.client, s.store, recipientJID, resp, replyMsg, s.logger)
 
 	writeJSONSuccess(w, fmt.Sprintf("Reply sent to %s", req.Recipient))
 }
@@ -433,9 +436,14 @@ func (s *Server) handleEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	editMsg := s.client.BuildEdit(chatJID, types.MessageID(req.MessageID), newMessage)
 
-	if _, err := s.client.SendMessage(context.Background(), chatJID, editMsg); err != nil {
+	resp, err := s.client.SendMessage(context.Background(), chatJID, editMsg)
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to edit message: %v", err))
 		return
+	}
+
+	if err := s.store.UpdateMessageContent(req.MessageID, chatJID.String(), resp.Chat.String(), req.NewContent); err != nil {
+		s.logger.Warnf("Failed to update edited message %s in store: %v", req.MessageID, err)
 	}
 
 	writeJSONSuccess(w, fmt.Sprintf("Message %s edited in %s", req.MessageID, req.ChatJID))
@@ -485,10 +493,13 @@ func (s *Server) handleLocation(w http.ResponseWriter, r *http.Request) {
 		locationMsg.LocationMessage.Address = proto.String(req.Address)
 	}
 
-	if _, err := s.client.SendMessage(context.Background(), recipientJID, locationMsg); err != nil {
+	resp, err := s.client.SendMessage(context.Background(), recipientJID, locationMsg)
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to send location: %v", err))
 		return
 	}
+
+	persistSentMessage(r.Context(), s.client, s.store, recipientJID, resp, locationMsg, s.logger)
 
 	writeJSONSuccess(w, fmt.Sprintf("Location sent to %s", req.Recipient))
 }
@@ -696,15 +707,20 @@ func (s *Server) handleBlocklist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	blocklist, err := s.client.GetBlocklist(context.Background())
+	blocklist, err := s.client.GetBlocklist(context.Background(), "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get blocklist: %v", err))
 		return
 	}
 
-	jids := make([]string, len(blocklist.JIDs))
-	for i, jid := range blocklist.JIDs {
-		jids[i] = jid.String()
+	// Prefer the phone-number JID; fall back to the LID when WhatsApp only returns that.
+	jids := make([]string, len(blocklist.Items))
+	for i, item := range blocklist.Items {
+		if !item.PN.IsEmpty() {
+			jids[i] = item.PN.String()
+		} else {
+			jids[i] = item.LID.String()
+		}
 	}
 
 	_ = writeJSON(w, BlocklistResponse{
@@ -739,7 +755,7 @@ func (s *Server) handleBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err := s.client.UpdateBlocklist(context.Background(), jid, action)
+	_, err := s.client.UpdateBlocklist(context.Background(), jid, action, "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to %s contact: %v", req.Action, err))
 		return
@@ -821,10 +837,13 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 
 	pollMsg := s.client.BuildPollCreation(req.Question, req.Options, maxSelections)
 
-	if _, err := s.client.SendMessage(context.Background(), recipientJID, pollMsg); err != nil {
+	resp, err := s.client.SendMessage(context.Background(), recipientJID, pollMsg)
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to send poll: %v", err))
 		return
 	}
+
+	persistSentMessage(r.Context(), s.client, s.store, recipientJID, resp, pollMsg, s.logger)
 
 	choiceType := "single-choice"
 	if maxSelections > 1 {
