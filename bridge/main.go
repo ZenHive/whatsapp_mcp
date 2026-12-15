@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -35,6 +37,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer listener.Close()
+	mux := startupMux()
+	go func() {
+		if err := http.Serve(listener, mux); err != nil && !errors.Is(err, net.ErrClosed) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}()
 	if account.alias != "" {
 		dir, err := account.register(accountRoot)
 		if err == nil {
@@ -205,7 +214,8 @@ func main() {
 
 	// Start REST API server
 	server := NewServer(client, messageStore, logger, account)
-	server.Start(listener)
+	server.registerRoutes()
+	mux.Handle("/api/", server.mux)
 
 	// Create a channel to keep the main goroutine alive
 	exitChan := make(chan os.Signal, 1)

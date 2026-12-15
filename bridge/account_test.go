@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -93,5 +94,25 @@ func TestBridgeAccountHealth(t *testing.T) {
 		} else if got["account_port"] != float64(a.port) || got["account"] != a.alias {
 			t.Fatalf("account health: %v", got)
 		}
+	}
+}
+
+func TestBridgeAccountStartup(t *testing.T) {
+	mux := startupMux()
+	request := func() int {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest("POST", "/api/send", nil))
+		return response.Code
+	}
+	if status := request(); status != http.StatusServiceUnavailable {
+		t.Fatalf("unpaired send returned %d", status)
+	}
+	writes := 0
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writes++
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if status := request(); status != http.StatusNoContent || writes != 1 {
+		t.Fatalf("paired send returned %d with %d writes", status, writes)
 	}
 }

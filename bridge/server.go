@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net"
 	"net/http"
 
 	"go.mau.fi/whatsmeow"
@@ -28,19 +27,13 @@ func NewServer(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	}
 }
 
-// Start initializes routes and starts the HTTP server
-func (s *Server) Start(listener net.Listener) {
-	s.registerRoutes()
-
-	serverAddr := listener.Addr()
-	s.logger.Infof("Starting REST API server on %s...", serverAddr)
-
-	// Run server in a goroutine so it doesn't block
-	go func() {
-		if err := http.Serve(listener, s.mux); err != nil {
-			s.logger.Errorf("REST API server error: %v", err)
-		}
-	}()
+// Reject requests during pairing so a timed-out write cannot run after login.
+func startupMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSONError(w, http.StatusServiceUnavailable, "WhatsApp bridge is starting")
+	})
+	return mux
 }
 
 // registerRoutes sets up all HTTP route handlers

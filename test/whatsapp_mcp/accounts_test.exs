@@ -42,10 +42,11 @@ defmodule WhatsappMcp.AccountsTest do
   end
 
   test "concurrent reads and sends use matching databases and bridge ports", %{tmp_dir: root} do
-    accounts = [{"home", 18_082}, {"work", 18_083}]
+    primary_db = Path.join(root, "primary.db")
+    accounts = [{"primary", 8080}, {"home", 18_082}, {"work", 18_083}]
 
     for {name, port} <- accounts do
-      {:ok, db} = Exqlite.Sqlite3.open(register(root, port, name))
+      {:ok, db} = Exqlite.Sqlite3.open(if name == "primary", do: primary_db, else: register(root, port, name))
       :ok = DatabaseFixtures.create_schema(db)
       :ok = DatabaseFixtures.insert_chat(db, "123@s.whatsapp.net", name, 1_700_000_000)
       :ok = Exqlite.Sqlite3.close(db)
@@ -56,13 +57,25 @@ defmodule WhatsappMcp.AccountsTest do
         Task.async(fn ->
           opts = [
             accounts_root: root,
+            db_path: primary_db,
             plug: fn conn ->
               assert conn.port == port
-              assert conn.host == "127.0.0.1"
+              assert conn.host == if(name == "primary", do: "localhost", else: "127.0.0.1")
 
               case {conn.method, conn.request_path} do
-                {"GET", "/api/health"} -> Req.Test.json(conn, %{account: name, account_port: port, connected: true})
-                {"POST", "/api/send"} -> Req.Test.json(conn, %{success: true, message: "Sent via #{name}"})
+                {"GET", "/api/health"} ->
+                  Req.Test.json(conn, %{account: name, account_port: port, connected: true})
+
+                {"POST", "/api/download"} ->
+                  Req.Test.json(conn, %{
+                    success: true,
+                    filename: "file.jpg",
+                    message: "Downloaded image",
+                    path: "/#{name}/file.jpg"
+                  })
+
+                {"POST", "/api/send"} ->
+                  Req.Test.json(conn, %{success: true, message: "Sent via #{name}"})
               end
             end
           ]
@@ -71,6 +84,11 @@ defmodule WhatsappMcp.AccountsTest do
           assert chats =~ name
           assert {:ok, result} = call("send_message", name, opts, %{"recipient" => "123", "message" => "test"})
           assert result =~ "Sent via #{name}"
+
+          assert {:ok, download} =
+                   call("download_media", name, opts, %{"message_id" => "msg", "chat_jid" => "123@s.whatsapp.net"})
+
+          assert download =~ "/#{name}/file.jpg"
         end)
       end
 
