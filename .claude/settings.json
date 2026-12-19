@@ -1,5 +1,8 @@
 {
   "enabledPlugins": {
-    "elixir@zenhive": true
+    "elixir@zenhive": true,
+    "elixir-phoenix@oliver-kriska": true,
+    "dep-audit@zenhive": true,
+    "elixir-lsp@elixir-agent-tools": true
   }
 }
