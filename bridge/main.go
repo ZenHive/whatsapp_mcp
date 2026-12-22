@@ -56,12 +56,12 @@ func main() {
 		fmt.Printf("WhatsApp account %s on port %d\n", account.alias, account.port)
 	}
 
-	// Set up logger
-	logger := waLog.Stdout("Client", "INFO", true)
+	// Set up logger (route WARN/ERROR to stderr so systemd StandardError=journal captures warnings)
+	logger := newSplitLogger("Client", "INFO")
 	logger.Infof("Starting WhatsApp client...")
 
 	// Create database connection for storing session data
-	dbLog := waLog.Stdout("Database", "INFO", true)
+	dbLog := newSplitLogger("Database", "INFO")
 
 	// Create directory for database if it doesn't exist
 	if err := os.MkdirAll("store", 0755); err != nil {
@@ -231,4 +231,29 @@ func main() {
 	reconnectManager.Stop()
 	// Disconnect client
 	client.Disconnect()
+}
+
+// splitLogger writes INFO/DEBUG via waLog.Stdout and WARN/ERROR to stderr so warnings
+// remain visible under systemd units that discard stdout (StandardOutput=null).
+type splitLogger struct {
+	mod    string
+	stdout waLog.Logger
+}
+
+func newSplitLogger(module, minLevel string) waLog.Logger {
+	return &splitLogger{mod: module, stdout: waLog.Stdout(module, minLevel, true)}
+}
+
+func (l *splitLogger) Errorf(msg string, args ...any) {
+	fmt.Fprintf(os.Stderr, "%s [%s ERROR] %s\n", time.Now().Format("15:04:05.000"), l.mod, fmt.Sprintf(msg, args...))
+}
+
+func (l *splitLogger) Warnf(msg string, args ...any) {
+	fmt.Fprintf(os.Stderr, "%s [%s WARN] %s\n", time.Now().Format("15:04:05.000"), l.mod, fmt.Sprintf(msg, args...))
+}
+
+func (l *splitLogger) Infof(msg string, args ...any)  { l.stdout.Infof(msg, args...) }
+func (l *splitLogger) Debugf(msg string, args ...any) { l.stdout.Debugf(msg, args...) }
+func (l *splitLogger) Sub(mod string) waLog.Logger {
+	return &splitLogger{mod: l.mod + "/" + mod, stdout: l.stdout.Sub(mod)}
 }

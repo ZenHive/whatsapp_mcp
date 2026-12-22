@@ -37,6 +37,7 @@ func handleMessage(ctx context.Context, client *whatsmeow.Client, messageStore *
 
 	// Skip if there's no content and no media
 	if content == "" && mediaType == "" {
+		logUnsupportedMessage(logger, "live", msg.Info.ID, msg.Message)
 		return
 	}
 
@@ -186,6 +187,11 @@ func handleHistorySync(ctx context.Context, client *whatsmeow.Client, messageSto
 
 			// Skip messages with no content and no media
 			if content == "" && mediaType == "" {
+				msgID := ""
+				if msg.Message.Key != nil && msg.Message.Key.ID != nil {
+					msgID = *msg.Message.Key.ID
+				}
+				logUnsupportedMessage(logger, "history_sync", msgID, msg.Message.Message)
 				continue
 			}
 

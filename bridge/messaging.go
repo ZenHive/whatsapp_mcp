@@ -15,22 +15,39 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// unwrapMessage unwraps WhatsApp container messages (ephemeral, view-once, document-with-caption)
+// unwrapMessage unwraps WhatsApp container messages (device-sent, ephemeral, view-once,
+// document-with-caption, bot-invoke, edited, group-mentioned, spoiler, associated-child)
 // so text and media extractors see the inner payload.
 func unwrapMessage(msg *waProto.Message) *waProto.Message {
-	for range 5 {
+	for range 8 {
 		if msg == nil {
 			return nil
 		}
 		switch {
+		case msg.GetDeviceSentMessage().GetMessage() != nil:
+			msg = msg.GetDeviceSentMessage().GetMessage()
+		case msg.GetBotInvokeMessage().GetMessage() != nil:
+			msg = msg.GetBotInvokeMessage().GetMessage()
 		case msg.GetEphemeralMessage().GetMessage() != nil:
 			msg = msg.GetEphemeralMessage().GetMessage()
 		case msg.GetViewOnceMessage().GetMessage() != nil:
 			msg = msg.GetViewOnceMessage().GetMessage()
 		case msg.GetViewOnceMessageV2().GetMessage() != nil:
 			msg = msg.GetViewOnceMessageV2().GetMessage()
+		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
+		case msg.GetSpoilerMessage().GetMessage() != nil:
+			msg = msg.GetSpoilerMessage().GetMessage()
+		case msg.GetGroupMentionedMessage().GetMessage() != nil:
+			msg = msg.GetGroupMentionedMessage().GetMessage()
 		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
 			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
+		case msg.GetEditedMessage().GetMessage() != nil:
+			msg = msg.GetEditedMessage().GetMessage()
+		case msg.GetAssociatedChildMessage().GetMessage() != nil:
+			msg = msg.GetAssociatedChildMessage().GetMessage()
+		case msg.GetProtocolMessage().GetType() == waProto.ProtocolMessage_MESSAGE_EDIT && msg.GetProtocolMessage().GetEditedMessage() != nil:
+			msg = msg.GetProtocolMessage().GetEditedMessage()
 		default:
 			return msg
 		}
@@ -84,18 +101,7 @@ func extractTextContent(msg *waProto.Message) string {
 		}
 	}
 	if loc := msg.GetLocationMessage(); loc != nil {
-		label := loc.GetName()
-		if addr := loc.GetAddress(); addr != "" {
-			if label != "" {
-				label += ", " + addr
-			} else {
-				label = addr
-			}
-		}
-		if label != "" {
-			return fmt.Sprintf("[Location] %s (%.6f, %.6f)", label, loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
-		}
-		return fmt.Sprintf("[Location] %.6f, %.6f", loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+		return formatLocation(loc)
 	}
 	poll := msg.GetPollCreationMessage()
 	if poll == nil {
@@ -112,6 +118,36 @@ func extractTextContent(msg *waProto.Message) string {
 			return fmt.Sprintf("[Poll] %s (%s)", poll.GetName(), strings.Join(opts, ", "))
 		}
 		return fmt.Sprintf("[Poll] %s", poll.GetName())
+	}
+	if tpl := msg.GetTemplateMessage(); tpl != nil {
+		return extractTemplateText(tpl)
+	}
+	if im := msg.GetInteractiveMessage(); im != nil {
+		return extractInteractiveText(im, 0)
+	}
+	if bm := msg.GetButtonsMessage(); bm != nil {
+		return extractButtonsText(bm)
+	}
+	if lm := msg.GetListMessage(); lm != nil {
+		return extractListText(lm)
+	}
+	if hsm := msg.GetHighlyStructuredMessage(); hsm != nil {
+		return extractHSMText(hsm)
+	}
+	if r := msg.GetTemplateButtonReplyMessage(); r != nil {
+		return firstNonEmpty(r.GetSelectedDisplayText(), r.GetSelectedID())
+	}
+	if r := msg.GetButtonsResponseMessage(); r != nil {
+		return firstNonEmpty(r.GetSelectedDisplayText(), r.GetSelectedButtonID())
+	}
+	if r := msg.GetListResponseMessage(); r != nil {
+		return joinNonEmpty(" - ", firstNonEmpty(r.GetTitle(), r.GetSingleSelectReply().GetSelectedRowID()), r.GetDescription())
+	}
+	if r := msg.GetInteractiveResponseMessage(); r != nil {
+		return firstNonEmpty(
+			r.GetBody().GetText(),
+			extractNativeFlowButtonText(r.GetNativeFlowResponseMessage().GetName(), r.GetNativeFlowResponseMessage().GetParamsJSON()),
+		)
 	}
 
 	return ""
@@ -370,28 +406,26 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 
 	timestamp := time.Now().Format("20060102_150405")
 
-	if img := msg.GetImageMessage(); img != nil {
-		return "image", "image_" + timestamp + ".jpg",
-			preferredMediaPath(img.GetDirectPath(), img.GetURL()), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
+	if mt, fn, u, mk, s, es, fl := extractMediaFromParts(
+		msg.GetImageMessage(),
+		msg.GetVideoMessage(),
+		msg.GetAudioMessage(),
+		msg.GetDocumentMessage(),
+		timestamp,
+	); mt != "" {
+		return mt, fn, u, mk, s, es, fl
 	}
-
-	if vid := msg.GetVideoMessage(); vid != nil {
-		return "video", "video_" + timestamp + ".mp4",
-			preferredMediaPath(vid.GetDirectPath(), vid.GetURL()), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
+	if tpl := msg.GetTemplateMessage(); tpl != nil {
+		return extractTemplateMedia(tpl, timestamp)
 	}
-
-	if aud := msg.GetAudioMessage(); aud != nil {
-		return "audio", "audio_" + timestamp + ".ogg",
-			preferredMediaPath(aud.GetDirectPath(), aud.GetURL()), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
+	if im := msg.GetInteractiveMessage(); im != nil {
+		return extractInteractiveMedia(im, timestamp, 0)
 	}
-
-	if doc := msg.GetDocumentMessage(); doc != nil {
-		filename := doc.GetFileName()
-		if filename == "" {
-			filename = "document_" + timestamp
-		}
-		return "document", filename,
-			preferredMediaPath(doc.GetDirectPath(), doc.GetURL()), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
+	if bm := msg.GetButtonsMessage(); bm != nil {
+		return extractMediaFromParts(bm.GetImageMessage(), bm.GetVideoMessage(), nil, bm.GetDocumentMessage(), timestamp)
+	}
+	if hsm := msg.GetHighlyStructuredMessage(); hsm != nil {
+		return extractTemplateMedia(hsm.GetHydratedHsm(), timestamp)
 	}
 
 	return "", "", "", nil, nil, nil, 0
