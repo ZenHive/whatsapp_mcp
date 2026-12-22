@@ -24,6 +24,8 @@ var ignoredEmptyMessageFields = map[string]bool{
 	"keepInChatMessage":                          true,
 	"pinInChatMessage":                           true,
 	"stickerSyncRmrMessage":                      true,
+	"placeholderMessage":                         true,
+	"albumMessage":                               true,
 }
 
 // unsupportedMessageFields returns sorted proto field names for populated non-protocol fields
@@ -54,6 +56,49 @@ func logUnsupportedMessage(logger waLog.Logger, source, msgID string, msg *waPro
 		return
 	}
 	logger.Warnf("Dropped unsupported %s message %s with empty text/media (fields: %s)", source, msgID, strings.Join(fields, ", "))
+}
+
+func formatContact(cm *waProto.ContactMessage) string {
+	if cm == nil {
+		return ""
+	}
+	name := strings.TrimSpace(cm.GetDisplayName())
+	var phones []string
+	for _, line := range strings.Split(cm.GetVcard(), "\n") {
+		line = strings.TrimSpace(line)
+		upper := strings.ToUpper(line)
+		if strings.HasPrefix(upper, "TEL") {
+			if idx := strings.Index(line, ":"); idx >= 0 {
+				if num := strings.TrimSpace(line[idx+1:]); num != "" {
+					phones = append(phones, num)
+				}
+			}
+		}
+	}
+	detail := strings.Join(phones, ", ")
+	if formatted := formatLabelDetail(name, detail); formatted != "" {
+		return "[Contact] " + formatted
+	}
+	return ""
+}
+
+func formatContactsArray(cam *waProto.ContactsArrayMessage) string {
+	if cam == nil {
+		return ""
+	}
+	items := make([]string, 0, len(cam.GetContacts()))
+	for _, c := range cam.GetContacts() {
+		if formatted := strings.TrimPrefix(formatContact(c), "[Contact] "); formatted != "" {
+			items = append(items, formatted)
+		}
+	}
+	if len(items) > 0 {
+		return "[Contacts] " + strings.Join(items, "; ")
+	}
+	if name := strings.TrimSpace(cam.GetDisplayName()); name != "" {
+		return "[Contacts] " + name
+	}
+	return ""
 }
 
 func formatLocation(loc *waProto.LocationMessage) string {

@@ -149,6 +149,12 @@ func extractTextContent(msg *waProto.Message) string {
 			extractNativeFlowButtonText(r.GetNativeFlowResponseMessage().GetName(), r.GetNativeFlowResponseMessage().GetParamsJSON()),
 		)
 	}
+	if cm := msg.GetContactMessage(); cm != nil {
+		return formatContact(cm)
+	}
+	if cam := msg.GetContactsArrayMessage(); cam != nil {
+		return formatContactsArray(cam)
+	}
 
 	return ""
 }

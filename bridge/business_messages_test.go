@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/store"
@@ -413,6 +414,31 @@ func TestExtractInteractiveButtonsListHSMAndReplies(t *testing.T) {
 			t.Errorf("unexpected InteractiveResponseMessage: %q", got)
 		}
 	})
+
+	t.Run("ContactMessages", func(t *testing.T) {
+		contact := &waProto.Message{
+			ContactMessage: &waProto.ContactMessage{
+				DisplayName: proto.String("Alice Example"),
+				Vcard:       proto.String("BEGIN:VCARD\nVERSION:3.0\nFN:Alice Example\nTEL;type=CELL;waid=12025550101:+1 202-555-0101\nEND:VCARD"),
+			},
+		}
+		if got := extractTextContent(contact); got != "[Contact] Alice Example (+1 202-555-0101)" {
+			t.Errorf("unexpected ContactMessage: %q", got)
+		}
+
+		contacts := &waProto.Message{
+			ContactsArrayMessage: &waProto.ContactsArrayMessage{
+				DisplayName: proto.String("Team"),
+				Contacts: []*waProto.ContactMessage{
+					{DisplayName: proto.String("Alice"), Vcard: proto.String("TEL:+12025550101")},
+					{DisplayName: proto.String("Bob")},
+				},
+			},
+		}
+		if got := extractTextContent(contacts); got != "[Contacts] Alice (+12025550101); Bob" {
+			t.Errorf("unexpected ContactsArrayMessage: %q", got)
+		}
+	})
 }
 
 func TestHandleMessageAndHistorySync_BusinessMessagesAndUnsupportedLogging(t *testing.T) {
@@ -475,6 +501,17 @@ func TestHandleMessageAndHistorySync_BusinessMessagesAndUnsupportedLogging(t *te
 		},
 		Message: &waProto.Message{
 			ReactionMessage: &waProto.ReactionMessage{Text: proto.String("ok")},
+		},
+	}, log)
+	handleMessage(ctx, client, msgStore, &events.Message{
+		Info: types.MessageInfo{
+			MessageSource: types.MessageSource{Chat: bizChat, Sender: bizChat},
+			ID:            "ALBUM_PLACEHOLDER_1",
+			Timestamp:     ts.Add(2 * time.Second),
+		},
+		Message: &waProto.Message{
+			PlaceholderMessage: &waE2E.PlaceholderMessage{},
+			AlbumMessage:       &waE2E.AlbumMessage{ExpectedImageCount: proto.Uint32(2)},
 		},
 	}, log)
 
